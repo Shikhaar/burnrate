@@ -13,6 +13,8 @@ Burnrate tracks LLM token usage and spend across OpenAI, Anthropic, Google and o
 
 </div>
 
+https://github.com/user-attachments/assets/f5e458fd-1fef-42ef-a6cb-913f8b812f43
+
 ![Burnrate dashboard](docs/screenshots/overview.png)
 
 ---
@@ -29,8 +31,9 @@ Provider dashboards show one bill per vendor. Engineering and finance need diffe
 
 Burnrate answers these from one place. It doesn't sit in the request path, so no proxy or gateway migration is needed. If you already run a gateway or tracing tool, Burnrate complements it rather than replacing it:
 
-- **LiteLLM or Langfuse** already know your calls. Burnrate imports them, prices them from its own versioned registry, and checks the total against the provider's real bill, which neither tool does.
-- **No proxy of its own.** Burnrate never sees prompts or sits between your app and the provider, so it can't add latency or take your app down.
+- **LiteLLM or Langfuse** already know your calls. Burnrate imports them, prices them from its own versioned registry, checks the total against the provider's real bill, and breaks any gap down by model, token type and charges that aren't for tokens, such as search fees.
+- **No proxy of its own.** Burnrate never sits between your app and the provider, so it can't add latency or take your app down.
+- **Prompts aren't stored.** Many LLM tools save prompts and responses by default. Burnrate doesn't: its SDKs don't send them, and it drops any that arrive in OpenTelemetry, LiteLLM or Langfuse data. It keeps usage (model, tokens, timing, status), costs, quality scores and the labels you send, such as feature, team, customer or user (for coding tools, the engineer's email). It's self-hosted, so all of that stays in your own database, apart from the alerts you choose to send to Slack or Jira. The one thing to avoid is putting prompts in the free-form `attributes` field, which is stored as sent.
 - **Production and coding-agent spend together:** your apps' calls next to your engineers' Claude Code, Codex, Gemini CLI, Cursor and Copilot spend.
 
 ## Features
@@ -54,7 +57,8 @@ Burnrate answers these from one place. It doesn't sit in the request path, so no
 | **Savings insights** | Ranked by estimated $/month: frontier models on light traffic, uncached long prompts, money spent on failed calls. A tip to use a smaller model is checked against your own scored runs, and dropped if they say it does worse. |
 | **FOCUS export** | Download usage and list cost as a [FOCUS 1.5](https://focus.finops.org) CSV, the FinOps standard, to load AI spend into the same tool as your cloud bills. |
 | **Ingestion** | Zero-dependency Python and TypeScript SDKs (background batching, retries, context-based attribution) with a LangChain callback handler and Vercel AI SDK middleware, an OTLP/HTTP receiver for OpenTelemetry GenAI spans, and receivers for Claude Code, Codex and Gemini CLI telemetry. Nothing sits in your request path. |
-| **Engineering** | Email and password sign-in (scrypt hashes, HttpOnly session cookies, CSRF protection, throttled failed logins), Slack and Jira credentials encrypted at rest with a key kept outside the database, idempotent ingestion that stays correct under concurrent writes (`ON CONFLICT DO NOTHING`), hashed API keys, per-key and per-IP rate limiting (shared across replicas via Redis), structured JSON logs with request IDs, Prometheus metrics, Alembic migrations, health checks, and CI that runs against SQLite, Postgres and the full Docker stack. |
+| **Security** | Role-based access control with per-team limits, an audit log of sign-ins and admin changes, email and password sign-in (scrypt hashes, HttpOnly session cookies, CSRF protection, throttled failed logins), hashed API keys, per-key and per-IP rate limiting, and Slack and Jira credentials encrypted at rest with a key kept outside the database. |
+| **Engineering** | Idempotent ingestion that stays correct under concurrent writes (`ON CONFLICT DO NOTHING`), rate limits shared across replicas via Redis, structured JSON logs with request IDs, Prometheus metrics, Alembic migrations, health checks, and CI on GitHub Actions that runs against SQLite, Postgres and the full Docker stack. |
 
 ## Screenshots
 
@@ -283,7 +287,7 @@ Burnrate's figures go in `ListCost`. `BilledCost` is 0, as FOCUS requires from a
 
 ## Tech
 
-**Backend:** Python 3.11+ (Docker image on 3.14), FastAPI, SQLAlchemy 2.0, Pydantic v2, PostgreSQL / SQLite, httpx · **Dashboard:** Next.js 16, React 19, TypeScript, Tailwind CSS v4, Recharts · **Infra:** Docker Compose, GitHub Actions (backend on SQLite + Postgres, SDKs on Python 3.10 & 3.13 and Node 22, web lint + build, full Docker stack boot)
+**Backend:** Python 3.11+ (Docker image on 3.14), FastAPI, SQLAlchemy 2.0, Pydantic v2, PostgreSQL / SQLite, Redis (shared rate limits), httpx · **Dashboard:** Next.js 16, React 19, TypeScript, Tailwind CSS v4, Recharts · **Infra:** Docker Compose, GitHub Actions (backend on SQLite + Postgres, SDKs on Python 3.10 & 3.13 and Node 22, web lint + build, full Docker stack boot)
 
 ```
 backend/         FastAPI service, pricing engine, analytics, connectors, CLI, tests
