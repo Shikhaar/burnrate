@@ -5,18 +5,19 @@ import type { ReactNode } from "react";
 import { mutate } from "swr";
 import { Badge, Card, DataState, EmptyState, PageHeader, ShareBar, Skeleton } from "@/components/ui";
 import { MarkDone, SavingsResults } from "@/components/savings";
-import { paths, useInsights, type Insight, type RoutingEvidence } from "@/lib/api";
+import { paths, useInsights, useMeta, useSpendWords, type Insight, type RoutingEvidence } from "@/lib/api";
 import { usePermissions } from "@/lib/auth";
 import { num, share, titleCase, usd, usdCompact } from "@/lib/format";
 
 const KIND: Record<string, { label: string; icon: ReactNode }> = {
   model_downgrade: { label: "Model routing", icon: <ArrowDownWideNarrow className="size-4" aria-hidden /> },
   prompt_caching: { label: "Prompt caching", icon: <DatabaseZap className="size-4" aria-hidden /> },
-  failed_requests: { label: "Wasted spend", icon: <TriangleAlert className="size-4" aria-hidden /> },
+  failed_requests: { label: "Wasted {noun}", icon: <TriangleAlert className="size-4" aria-hidden /> },
 };
 
-function kindMeta(kind: string) {
-  return KIND[kind] ?? { label: titleCase(kind), icon: <Lightbulb className="size-4" aria-hidden /> };
+function kindMeta(kind: string, noun: string) {
+  const known = KIND[kind];
+  return known ? { ...known, label: known.label.replace("{noun}", noun) } : { label: titleCase(kind), icon: <Lightbulb className="size-4" aria-hidden /> };
 }
 
 function scopeText(scope: Insight["scope"]): string | null {
@@ -47,6 +48,8 @@ function Evidence({ evidence: e }: { evidence: RoutingEvidence }) {
 }
 
 export default function InsightsPage() {
+  const words = useSpendWords();
+  const local = useMeta().data?.local;
   const q = useInsights();
   const { canEdit } = usePermissions();
   const items = [...(q.data?.items ?? [])].sort((a, b) => b.estimated_monthly_savings_usd - a.estimated_monthly_savings_usd);
@@ -55,7 +58,7 @@ export default function InsightsPage() {
 
   return (
     <>
-      <PageHeader title="Insights" description="Optimization opportunities found in your traffic, ranked by estimated monthly savings." />
+      <PageHeader title="Insights" description={`Optimization opportunities found in your traffic, ranked by estimated monthly savings${local ? " at API prices. On a plan, they don't change what you pay." : "."}`} />
 
       <Card className="relative mb-6 overflow-hidden p-5 sm:p-6">
         <div className="pointer-events-none absolute -right-16 -top-24 size-64 rounded-full bg-accent/10 blur-3xl" aria-hidden />
@@ -65,7 +68,7 @@ export default function InsightsPage() {
               <PiggyBank className="size-6" aria-hidden />
             </div>
             <div>
-              <p className="text-xs font-medium uppercase tracking-wide text-muted">Total potential savings</p>
+              <p className="text-xs font-medium uppercase tracking-wide text-muted">{local ? "Potential savings at API prices" : "Total potential savings"}</p>
               {q.data ? (
                 <p className="tnum text-3xl font-semibold tracking-tight text-fg">
                   {usd(total)}
@@ -115,7 +118,7 @@ export default function InsightsPage() {
         {() => (
           <ol className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             {items.map((it, idx) => {
-              const k = kindMeta(it.kind);
+              const k = kindMeta(it.kind, words.noun);
               const scope = scopeText(it.scope);
               return (
                 <li key={it.id}>

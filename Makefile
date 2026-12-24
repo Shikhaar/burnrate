@@ -26,8 +26,8 @@ dashboard:
 demo: dashboard
 	$(PY)/burnrate demo
 
-local: dashboard  # your own Claude Code and Codex usage
-	$(PY)/burnrate local
+local: dashboard  # your own Claude Code and Codex usage, with your monthly plan price: make local PLAN=25
+	$(PY)/burnrate local $(if $(PLAN),--plan-price $(PLAN))
 
 test:
 	cd backend && .venv/bin/pytest -q

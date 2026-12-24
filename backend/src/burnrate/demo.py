@@ -45,7 +45,7 @@ def free_port(wanted: int) -> int:
     raise OSError("No free port")
 
 
-def environment(folder: str, local: bool = False) -> dict[str, str]:
+def environment(folder: str, local: bool = False, plan_price: float | None = None) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("BURNRATE_")}
     return env | {
         "BURNRATE_DATABASE_URL": f"sqlite:///{Path(folder).as_posix()}/demo.db",
@@ -53,6 +53,7 @@ def environment(folder: str, local: bool = False) -> dict[str, str]:
         "BURNRATE_ALERT_INTERVAL_MINUTES": "0",
         "BURNRATE_LOG_LEVEL": "WARNING",
         "BURNRATE_LOCAL_VIEW": str(local).lower(),
+        **({"BURNRATE_PLAN_PRICE_USD": str(plan_price)} if plan_price else {}),
     }
 
 
@@ -93,8 +94,11 @@ def _wait_until_up(url: str, server: subprocess.Popen) -> bool:
     return False
 
 
-def run(port: int = 8000, open_browser: bool = True, local_days: int | None = None) -> int:
-    """Show the last `local_days` days of your own coding-tool usage, or example data if that is None."""
+def run(port: int = 8000, open_browser: bool = True, local_days: int | None = None,
+        plan_price: float | None = None) -> int:
+    """Show the last `local_days` days of your own coding-tool usage, or example data if that is None.
+
+    `plan_price` is what your plan costs a month, shown next to the API prices."""
     if not (DASHBOARD / "index.html").is_file():
         print("This copy of Burnrate was installed without its dashboard. From a clone, run `make demo`.",
               file=sys.stderr)
@@ -102,7 +106,7 @@ def run(port: int = 8000, open_browser: bool = True, local_days: int | None = No
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # so a plain `kill` cleans up too
     # On Windows the database can stay locked for a moment after the server stops.
     with tempfile.TemporaryDirectory(prefix="burnrate-demo-", ignore_cleanup_errors=True) as folder:
-        env = environment(folder, local=True)
+        env = environment(folder, local=True, plan_price=plan_price)
         local = local_days is not None and _read_logs(folder, env, local_days)
         if not local:
             env = environment(folder)
@@ -117,8 +121,9 @@ def run(port: int = 8000, open_browser: bool = True, local_days: int | None = No
             if not _wait_until_up(url, server):
                 print("Burnrate didn't start; see the message above.", file=sys.stderr)
                 return 1
-            about = ("Costs are what this usage would cost at public API prices. On a subscription you pay your "
-                     "plan's price instead.\nPress Ctrl+C to stop. That deletes Burnrate's copy; your logs stay as "
+            paid = f"${plan_price:,.2f} a month" if plan_price else "your plan's price"
+            about = ("Amounts are what this usage would cost at public API prices. On a plan you pay "
+                     f"{paid} instead.\nPress Ctrl+C to stop. That deletes Burnrate's copy; your logs stay as "
                      "they are." if local else "All of the data is made up. Press Ctrl+C to stop and delete it.")
             print(f"\nBurnrate is running at {url}\n{about}", flush=True)
             if open_browser:

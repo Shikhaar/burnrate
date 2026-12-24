@@ -16,7 +16,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import type { Timeseries } from "@/lib/api";
+import { useSpendWords, type Timeseries } from "@/lib/api";
 import { isOther, providerRank, seriesColors, seriesLabel } from "@/lib/colors";
 import { day, dayLong, share as fmtShare, usd, usdCompact } from "@/lib/format";
 import { Dot } from "./ui";
@@ -238,6 +238,7 @@ export function RankedBars({
   dimension: string;
   height?: number;
 }) {
+  const words = useSpendWords();
   const colors = useMemo(() => seriesColors(items.map((i) => i.key), dimension), [items, dimension]);
   const h = height ?? Math.max(160, items.length * 34 + 16);
   const data = items.map((i) => ({ ...i, label: seriesLabel(i.key, dimension) }));
@@ -263,7 +264,7 @@ export function RankedBars({
                 <TooltipCard
                   title={p.label}
                   rows={[
-                    { key: "c", label: "Spend", value: usd(p.cost_usd), color: colors[p.key] },
+                    { key: "c", label: words.column, value: usd(p.cost_usd), color: colors[p.key] },
                     { key: "s", label: "Share", value: fmtShare(p.share) },
                   ]}
                 />
@@ -299,6 +300,7 @@ export function Donut({
   centerValue: string;
   size?: number;
 }) {
+  const words = useSpendWords();
   const total = items.reduce((s, i) => s + i.value, 0);
   return (
     <div className="relative mx-auto" style={{ width: size, height: size }}>
@@ -329,7 +331,7 @@ export function Donut({
                 <TooltipCard
                   title={p.label}
                   rows={[
-                    { key: "v", label: "Spend", value: usd(p.value), color: p.color },
+                    { key: "v", label: words.column, value: usd(p.value), color: p.color },
                     { key: "s", label: "Share", value: fmtShare(total ? p.value / total : 0) },
                   ]}
                 />

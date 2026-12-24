@@ -63,8 +63,8 @@ mkdir -p "$CLAUDE_CONFIG_DIR/projects/shop"
 echo "{\"type\":\"assistant\",\"timestamp\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"sessionId\":\"s\",\"cwd\":\"/work/shop\",\
 \"message\":{\"id\":\"m\",\"model\":\"claude-opus-5-6\",\"usage\":{\"input_tokens\":1000000,\"output_tokens\":10}}}" \
   >"$CLAUDE_CONFIG_DIR/projects/shop/s.jsonl"
-start local
-meta 'm["local"] and not m["demo"] and m["projects"] == ["shop"]'
+start local --plan-price 25
+meta 'm["local"] and not m["demo"] and m["projects"] == ["shop"] and m["plan_price_usd"] == 25'
 curl -fsS "$url/api/overview" | python3 -c 'import json, sys; assert json.load(sys.stdin)["request_count"] == 1'
 test "$(curl -s -o /dev/null -w '%{http_code}' -H "Host: example.com" "$url/api/overview")" = 400
 stop

@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     secret_key: str = ""
     # Set by `burnrate local`: the data is this person's own coding-tool usage, shown on this computer only.
     local_view: bool = False
+    plan_price_usd: float | None = None  # what they said their plan costs a month, shown next to the API prices
     # The API checks budgets and anomalies on its own every N minutes and posts new alerts. 0 = off (use cron).
     alert_interval_minutes: int = 15
 

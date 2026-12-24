@@ -22,7 +22,7 @@ import {
   Td,
   Th,
 } from "@/components/ui";
-import { useAnomalies, useBudgets, useForecast, type Forecast, type Severity } from "@/lib/api";
+import { useAnomalies, useBudgets, useForecast, useSpendWords, type Forecast, type Severity } from "@/lib/api";
 import { day, dayLong, monthLabel, pct, titleCase, usd, usdCompact } from "@/lib/format";
 import { useDays } from "@/lib/use-days";
 
@@ -82,6 +82,7 @@ function buildRows(f: Forecast, mode: Mode): Row[] {
 }
 
 export default function ForecastPage() {
+  const words = useSpendWords();
   const [days] = useDays();
   const forecast = useForecast();
   const f = forecast.data;
@@ -91,7 +92,7 @@ export default function ForecastPage() {
 
   return (
     <>
-      <PageHeader title="Anomalies & Forecast" description={f ? `Month-end projection for ${monthLabel(f.month)} and unusual spend in the last ${days} days.` : "Where spend is heading, and what looks unusual."} />
+      <PageHeader title="Anomalies & Forecast" description={f ? `Month-end projection for ${monthLabel(f.month)} and unusual ${words.noun} in the last ${days} days.` : `Where ${words.noun} is heading, and what looks unusual.`} />
 
       {forecast.error && !f ? (
         <Card className="mb-6">
@@ -138,6 +139,7 @@ export default function ForecastPage() {
 }
 
 function ForecastChart({ query }: { query: ReturnType<typeof useForecast> }) {
+  const words = useSpendWords();
   const [mode, setMode] = useState<Mode>("cumulative");
   const budgets = useBudgets();
   const globalLimit = budgets.data?.items.find((b) => !b.scope_dimension)?.monthly_limit_usd;
@@ -146,8 +148,8 @@ function ForecastChart({ query }: { query: ReturnType<typeof useForecast> }) {
   return (
     <Card className="mb-6">
       <CardHeader
-        title="Spend forecast"
-        description={mode === "cumulative" ? "Cumulative month spend with forecast range" : "Daily spend, actual vs forecast"}
+        title={`${words.Noun} forecast`}
+        description={mode === "cumulative" ? `Cumulative month ${words.noun} with forecast range` : `Daily ${words.noun}, actual vs forecast`}
         actions={
           <Segmented
             size="sm"
@@ -253,6 +255,7 @@ const SEV_FILTERS = [
 ] as const;
 
 function AnomaliesTable({ days }: { days: number }) {
+  const words = useSpendWords();
   const q = useAnomalies(days);
   const [sev, setSev] = useState<Severity | "all">("all");
   const counts = useMemo(() => {
@@ -265,7 +268,7 @@ function AnomaliesTable({ days }: { days: number }) {
     <Card>
       <CardHeader
         title="Anomalies"
-        description={q.data ? `${q.data.items.length} detected · ${counts.high} high, ${counts.medium} medium, ${counts.low} low` : "Daily spend that deviates from the trailing baseline"}
+        description={q.data ? `${q.data.items.length} detected · ${counts.high} high, ${counts.medium} medium, ${counts.low} low` : `Daily ${words.noun} that deviates from the trailing baseline`}
         actions={<Segmented size="sm" ariaLabel="Severity" value={sev} onChange={setSev} options={SEV_FILTERS} />}
       />
       <CardBody>
@@ -273,7 +276,7 @@ function AnomaliesTable({ days }: { days: number }) {
           query={q}
           loading={<TableSkeleton rows={6} cols={6} />}
           isEmpty={(d) => d.items.filter((a) => sev === "all" || a.severity === sev).length === 0}
-          empty={<EmptyState title="No anomalies" description={sev === "all" ? `Spend looked normal over the last ${days} days.` : `No ${sev}-severity anomalies in this window.`} />}
+          empty={<EmptyState title="No anomalies" description={sev === "all" ? `${words.Noun} looked normal over the last ${days} days.` : `No ${sev}-severity anomalies in this window.`} />}
         >
           {(d) => (
             <Table>
@@ -283,7 +286,7 @@ function AnomaliesTable({ days }: { days: number }) {
                   <Th>Severity</Th>
                   <Th>Scope</Th>
                   <Th className="hidden lg:table-cell">What happened</Th>
-                  <Th align="right">Spend</Th>
+                  <Th align="right">{words.column}</Th>
                   <Th align="right" className="hidden sm:table-cell">
                     Baseline
                   </Th>

@@ -5,11 +5,11 @@ import { Activity, BellRing, CalendarClock, Plus, Repeat2, Trash2, Wallet, X } f
 import { useState, type FormEvent } from "react";
 import { BudgetStatusBadge, budgetColor, SeverityBadge } from "@/components/severity";
 import { Button, Card, CardBody, CardHeader, DataState, EmptyState, PageHeader, Skeleton, TableSkeleton } from "@/components/ui";
-import { ApiError, createBudget, deleteBudget, DIMENSIONS, evaluateAlerts, useAlerts, useBudgets, useMeta, type Budget, type Dimension, type Meta } from "@/lib/api";
+import { ApiError, createBudget, deleteBudget, DIMENSIONS, evaluateAlerts, useAlerts, useBudgets, useMeta, useSpendWords, type Budget, type Dimension, type Meta } from "@/lib/api";
 import { usePermissions } from "@/lib/auth";
 import { monthLabel, share, timestamp, usd, usdCompact } from "@/lib/format";
 
-const META_KEY: Partial<Record<Dimension, Exclude<keyof Meta, "demo" | "local">>> = {
+const META_KEY: Partial<Record<Dimension, Exclude<keyof Meta, "demo" | "local" | "plan_price_usd">>> = {
   provider: "providers",
   model: "models",
   project: "projects",
@@ -19,6 +19,7 @@ const META_KEY: Partial<Record<Dimension, Exclude<keyof Meta, "demo" | "local">>
 };
 
 export default function BudgetsPage() {
+  const words = useSpendWords();
   const budgets = useBudgets();
   const perms = usePermissions();
   const [showForm, setShowForm] = useState(false);
@@ -31,7 +32,7 @@ export default function BudgetsPage() {
     <>
       <PageHeader
         title="Budgets"
-        description={`Monthly spend limits · ${monthLabel(new Date().toISOString().slice(0, 7))}${items.length ? ` · ${items.length} budgets${atRisk ? `, ${atRisk} need attention` : ""}` : ""}${totalLimit ? ` · ${usdCompact(totalLimit)} global limit` : ""}`}
+        description={`Monthly ${words.limits} · ${monthLabel(new Date().toISOString().slice(0, 7))}${items.length ? ` · ${items.length} budgets${atRisk ? `, ${atRisk} need attention` : ""}` : ""}${totalLimit ? ` · ${usdCompact(totalLimit)} global limit` : ""}`}
         actions={
           perms.canEdit ? (
             <Button variant={showForm ? "secondary" : "primary"} onClick={() => setShowForm((v) => !v)}>
@@ -106,6 +107,7 @@ export default function BudgetsPage() {
 }
 
 function AlertHistory({ onEvaluated, canEdit }: { onEvaluated: () => void; canEdit: boolean }) {
+  const words = useSpendWords();
   const q = useAlerts(30);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -127,7 +129,7 @@ function AlertHistory({ onEvaluated, canEdit }: { onEvaluated: () => void; canEd
     <Card className="mt-6">
       <CardHeader
         title="Alert history"
-        description="Budgets, spend spikes, runaway agent runs and price rises from the last 30 days"
+        description={`Budgets, ${words.noun} spikes, runaway agent runs and price rises from the last 30 days`}
         actions={
           <>
             {msg ? <span className="text-xs text-muted">{msg}</span> : null}
@@ -144,7 +146,7 @@ function AlertHistory({ onEvaluated, canEdit }: { onEvaluated: () => void; canEd
           query={q}
           loading={<TableSkeleton rows={4} cols={4} />}
           isEmpty={(d) => d.items.length === 0}
-          empty={<EmptyState icon={<BellRing className="size-5" aria-hidden />} title="No alerts fired" description="Alerts fire when a budget crosses its threshold, spend spikes, an agent run costs far more than usual while it is still going, or an announced price rise will raise your bill." />}
+          empty={<EmptyState icon={<BellRing className="size-5" aria-hidden />} title="No alerts fired" description={`Alerts fire when a budget crosses its threshold, ${words.noun} spikes, an agent run costs far more than usual while it is still going, or an announced price rise will raise your bill.`} />}
         >
           {(d) => (
             <ul className="divide-y divide-border">
@@ -207,6 +209,7 @@ function AlertSeverity({ severity }: { severity: string }) {
 }
 
 function BudgetCard({ budget: b, onDeleted, canEdit }: { budget: Budget; onDeleted: () => void; canEdit: boolean }) {
+  const words = useSpendWords();
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -243,7 +246,7 @@ function BudgetCard({ budget: b, onDeleted, canEdit }: { budget: Budget; onDelet
                 {b.scope_dimension}: <span className="font-mono text-fg-2">{b.scope_value}</span>
               </>
             ) : (
-              "All spend"
+              `All ${words.noun}`
             )}
           </p>
         </div>
@@ -329,6 +332,7 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
 
 function BudgetForm({ onCreated, teams }: { onCreated: () => Promise<void> | void; teams: string[] | null }) {
   const meta = useMeta();
+  const words = useSpendWords();
   const [name, setName] = useState("");
   // Team-limited users can only budget for their own teams.
   const [dim, setDim] = useState<Dimension | "">(teams ? "team" : "");
@@ -371,7 +375,7 @@ function BudgetForm({ onCreated, teams }: { onCreated: () => Promise<void> | voi
       <form onSubmit={submit} className="space-y-4">
         <div>
           <h2 className="text-sm font-semibold text-fg">New budget</h2>
-          <p className="text-xs text-muted">Budgets reset monthly. Leave scope empty to cap all AI spend.</p>
+          <p className="text-xs text-muted">Budgets reset monthly. Leave scope empty to cap all AI {words.noun}.</p>
         </div>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
           <Field label="Name">
@@ -386,7 +390,7 @@ function BudgetForm({ onCreated, teams }: { onCreated: () => Promise<void> | voi
                 setValue("");
               }}
             >
-              {teams ? null : <option value="">All spend</option>}
+              {teams ? null : <option value="">All {words.noun}</option>}
               {(teams ? (["team"] as Dimension[]) : DIMENSIONS).map((d) => (
                 <option key={d} value={d}>
                   {d[0].toUpperCase() + d.slice(1)}

@@ -23,7 +23,7 @@ import {
   Td,
   Th,
 } from "@/components/ui";
-import { useMeta, useTrace, useTraces, type ScoreMap, type TraceDetail, type TraceRow, type TracesQuery } from "@/lib/api";
+import { useMeta, useSpendWords, useTrace, useTraces, type ScoreMap, type TraceDetail, type TraceRow, type TracesQuery } from "@/lib/api";
 import { providerColor } from "@/lib/colors";
 import { ms, num, share, timestamp, usd, usdFine } from "@/lib/format";
 import { useDays, useQueryPatch } from "@/lib/use-days";
@@ -221,6 +221,7 @@ export default function TracesPage() {
   const requestedPage = Math.max(0, Math.floor(Number(params.get("page") ?? 0)) || 0);
 
   const meta = useMeta();
+  const words = useSpendWords();
   const q = useTraces({ days, limit: PAGE_SIZE, offset: requestedPage * PAGE_SIZE, sort, project, errors });
   const total = q.data?.total ?? 0;
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
@@ -247,7 +248,7 @@ export default function TracesPage() {
           loading={!q.data}
         />
         <KpiTile label="Calls per trace" value={s ? s.avg_calls.toFixed(1) : "—"} loading={!q.data} />
-        <KpiTile label="Spend in traces" value={usd(s?.cost_usd)} loading={!q.data} />
+        <KpiTile label={`${words.Noun} in traces`} value={usd(s?.cost_usd)} loading={!q.data} />
       </div>
 
       {selected ? <TracePanel id={selected} onClose={() => patch({ trace: null })} /> : null}
@@ -269,7 +270,7 @@ export default function TracesPage() {
                     <Th align="right" className="hidden sm:table-cell">Calls per run</Th>
                     <Th align="right" className="hidden md:table-cell">With errors</Th>
                     <Th>Scores (average)</Th>
-                    <Th align="right">Spend</Th>
+                    <Th align="right">{words.column}</Th>
                   </tr>
                 </thead>
                 <tbody>
