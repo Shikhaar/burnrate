@@ -237,9 +237,15 @@ export default function TracesPage() {
         description="Each agent run or request chain: its steps in order, what each one cost, and how good the result was."
       />
 
-      <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-5">
         <KpiTile label="Traces" value={num(s?.traces)} sub={`last ${days} days`} icon={<Waypoints className="size-4" aria-hidden />} loading={!q.data} />
         <KpiTile label="Average cost per trace" value={usdFine(s?.avg_cost_usd)} loading={!q.data} />
+        <KpiTile
+          label="Cost per success"
+          value={usdFine(s?.cost_per_success_usd)}
+          sub={!s ? undefined : s.judged_traces ? `${share(s.success_rate, 0)} of ${num(s.judged_traces)} scored runs succeeded` : "no run has a yes/no score yet"}
+          loading={!q.data}
+        />
         <KpiTile label="Calls per trace" value={s ? s.avg_calls.toFixed(1) : "—"} loading={!q.data} />
         <KpiTile label="Spend in traces" value={usd(s?.cost_usd)} loading={!q.data} />
       </div>
@@ -247,7 +253,7 @@ export default function TracesPage() {
       {selected ? <TracePanel id={selected} onClose={() => patch({ trace: null })} /> : null}
 
       <Card className="mb-4">
-        <CardHeader title="By workflow" description="Cost per run next to quality: a workflow that got pricier without getting better is worth a look." />
+        <CardHeader title="By workflow" description="Cost per success spreads the cost of failed runs over the ones that worked. It counts only runs with a yes/no score." />
         <CardBody className="pt-0">
           <DataState query={q} loading={<TableSkeleton rows={3} cols={6} />} isEmpty={(d) => d.workflows.length === 0}
             empty={<EmptyState title="No traces yet" description="Calls are grouped into traces by trace_id: set it with the SDK's attribution context, send OpenTelemetry spans, or import from Langfuse." />}>
@@ -258,8 +264,10 @@ export default function TracesPage() {
                     <Th>Workflow</Th>
                     <Th align="right">Traces</Th>
                     <Th align="right">Avg cost</Th>
+                    <Th align="right">Success</Th>
+                    <Th align="right">Cost per success</Th>
                     <Th align="right" className="hidden sm:table-cell">Calls per run</Th>
-                    <Th align="right" className="hidden md:table-cell">Failed</Th>
+                    <Th align="right" className="hidden md:table-cell">With errors</Th>
                     <Th>Scores (average)</Th>
                     <Th align="right">Spend</Th>
                   </tr>
@@ -269,7 +277,12 @@ export default function TracesPage() {
                     <tr key={w.name}>
                       <Td className="font-medium text-fg">{w.name}</Td>
                       <Td align="right" className="text-fg-2">{num(w.traces)}</Td>
-                      <Td align="right" className="font-medium text-fg">{usdFine(w.avg_cost_usd)}</Td>
+                      <Td align="right" className="text-fg-2">{usdFine(w.avg_cost_usd)}</Td>
+                      <Td align="right" className="text-fg-2">
+                        {share(w.success_rate, 0)}
+                        {w.judged_traces ? <span className="block text-[11px] text-muted">{num(w.judged_traces)} scored</span> : null}
+                      </Td>
+                      <Td align="right" className="font-medium text-fg">{usdFine(w.cost_per_success_usd)}</Td>
                       <Td align="right" className="hidden text-fg-2 sm:table-cell">{w.avg_calls.toFixed(1)}</Td>
                       <Td align="right" className={clsx("hidden md:table-cell", w.failed_share > 0.05 ? "text-bad" : "text-fg-2")}>
                         {share(w.failed_share, 1)}

@@ -46,7 +46,8 @@ jobs:
           with TestClient(app) as c:
               for path in ["/healthz", "/api/overview", "/api/breakdown?dimension=feature", "/api/timeseries",
                            "/api/anomalies", "/api/forecast", "/api/reconciliation", "/api/insights",
-                           "/api/budgets", "/api/events", "/api/pricing", "/api/meta"]:
+                           "/api/budgets", "/api/events", "/api/pricing", "/api/meta", "/api/traces",
+                           "/api/export/focus"]:
                   r = c.get(path)
                   assert r.status_code == 200, (path, r.status_code, r.text[:300])
               assert c.get("/api/overview").json()["total_cost_usd"] > 0

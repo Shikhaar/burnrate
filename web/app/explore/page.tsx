@@ -1,8 +1,10 @@
 "use client";
 
-import { useMemo } from "react";
+import { Download } from "lucide-react";
+import { useMemo, useState } from "react";
 import { RankedBars, TimeseriesArea } from "@/components/charts";
 import {
+  Button,
   Card,
   CardBody,
   CardHeader,
@@ -19,7 +21,7 @@ import {
   Td,
   Th,
 } from "@/components/ui";
-import { DIMENSIONS, useBreakdown, useTimeseries, type Dimension } from "@/lib/api";
+import { ApiError, DIMENSIONS, downloadFocus, useBreakdown, useTimeseries, type Dimension } from "@/lib/api";
 import { isOther, seriesColors, seriesLabel } from "@/lib/colors";
 import { num, numCompact, share, titleCase, usd } from "@/lib/format";
 import { useDays, useQueryState } from "@/lib/use-days";
@@ -35,6 +37,30 @@ const DIM_LABEL: Record<Dimension, string> = {
   user: "User",
 };
 
+function ExportButton({ days }: { days: number }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const run = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await downloadFocus(days);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : "The download failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      {error ? <span role="alert" className="text-xs text-bad">{error}</span> : null}
+      <Button onClick={() => void run()} disabled={busy} title="FOCUS 1.5, the FinOps standard for cost data. Customers and users are left out.">
+        <Download className="size-4" aria-hidden /> {busy ? "Preparing…" : "FOCUS CSV"}
+      </Button>
+    </>
+  );
+}
+
 export default function ExplorePage() {
   const [days] = useDays();
   const [dimRaw, setDim] = useQueryState("dim", "provider");
@@ -48,7 +74,7 @@ export default function ExplorePage() {
 
   return (
     <>
-      <PageHeader title="Explore" description={`Slice the last ${days} days of spend by any attribution dimension.`} />
+      <PageHeader title="Explore" description={`Slice the last ${days} days of spend by any attribution dimension.`} actions={<ExportButton days={days} />} />
 
       <div className="mb-4">
         <Segmented

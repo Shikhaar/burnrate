@@ -31,7 +31,7 @@ Burnrate answers these from one place. It doesn't sit in the request path, so no
 
 - **LiteLLM or Langfuse** already know your calls. Burnrate imports them, prices them from its own versioned registry, and checks the total against the provider's real bill, which neither tool does.
 - **No proxy of its own.** Burnrate never sees prompts or sits between your app and the provider, so it can't add latency or take your app down.
-- **Production and coding-agent spend together:** your apps' calls next to your engineers' Claude Code, Cursor and Copilot spend.
+- **Production and coding-agent spend together:** your apps' calls next to your engineers' Claude Code, Codex, Gemini CLI, Cursor and Copilot spend.
 
 ## Features
 
@@ -39,20 +39,21 @@ Burnrate answers these from one place. It doesn't sit in the request path, so no
 |---|---|
 | **Unified spend** | Every provider and model in one ledger, with daily trends and period-over-period change. |
 | **Attribution** | Slice by provider, model, project, feature, team, environment, customer or engineer. |
-| **Traces** | Every agent run or request chain, grouped by `trace_id`: its steps in order on a timeline, what each step cost and its share of the run, repeated steps flagged as likely retries or loops, and quality scores beside the cost, so you can see cost per run by workflow next to how good the answers were. Scores come from Langfuse or `POST /v1/scores`. Prompts stay where they are: each trace links to Langfuse, Phoenix or your own tool. |
+| **Traces** | Every agent run or request chain, grouped by `trace_id`: its steps in order on a timeline, what each step cost and its share of the run, repeated steps flagged as likely retries or loops, and quality scores beside the cost, so you can see cost per run by workflow next to how good the answers were. **Cost per success** spreads the cost of failed runs over the ones that worked. Scores come from Langfuse or `POST /v1/scores`. Prompts stay where they are: each trace links to Langfuse, Phoenix or your own tool. |
 | **Request log** | Per-call tokens (input / cached / cache-write / output / reasoning), cost, latency and status. Calls to models with no known price are flagged, never silently counted as $0. |
 | **Versioned pricing engine** | Price registry covering current OpenAI, Anthropic, Google and Mistral models, with cache-read/cache-write rates and dated `effective_from` versions, so announced price changes take effect on their date and past costs never move. Dated snapshots resolve to their base model (`gpt-4o-2024-08-06` → `gpt-4o`), but different models never borrow a price (`o3-mini` is not `o3`). Repricing rewrites only derived data. |
 | **Works with LiteLLM and Langfuse** | Import calls from a LiteLLM proxy's spend logs or Langfuse generations with `burnrate sync litellm` / `burnrate sync langfuse`. Attribution comes from their own fields (key alias, team, end user, trace name, user id) or from `project` / `feature` / `customer_id` metadata. Prompts are never fetched. |
-| **Billing reconciliation** | Pulls real charges from the OpenAI Costs API and Anthropic Cost Report. Flags providers whose bill drifts from the token-based estimate. |
+| **Billing reconciliation** | Pulls real charges from OpenAI, Anthropic (by model, token type and API key) and Google (the Cloud Billing export). Flags providers whose bill drifts from the token-based estimate, and shows where the gap is: which model, which token type, or charges no token count can predict, such as web search. |
 | **Forecasting** | Month-end projection from a 28-day trend × weekday seasonality, with a 90% confidence band. |
 | **Anomaly detection** | Robust z-score (median/MAD) per project, feature and model. When one problem shows up as several spikes (the same retry loop as a feature, model and project spike), it's reported as one incident. |
 | **Budgets** | Monthly limits company-wide or per project, team, feature or customer, with projected-overrun warnings. |
-| **Coding-agent spend** | Point Claude Code's built-in OpenTelemetry export at Burnrate, and import Cursor and GitHub Copilot spend from their admin APIs, to see coding-tool spend per engineer, model and tool next to production spend. |
-| **Alerts** | Budget and anomaly alerts posted to Slack (or any Slack-style webhook) and, for serious ones, filed as Jira tickets (one per problem). Both are connected from Settings and checked before saving. The API checks every 15 minutes on its own; alerts are deduplicated and failed deliveries retried. |
+| **Coding-agent spend** | Point the built-in OpenTelemetry export of Claude Code, Codex or Gemini CLI at Burnrate, and import Cursor and GitHub Copilot spend from their admin APIs, to see coding-tool spend per engineer, model and tool next to production spend. |
+| **Alerts** | Budget, spend-spike and runaway-run alerts (an agent run that is still going and already costs far more than usual) posted to Slack (or any Slack-style webhook) and, for serious ones, filed as Jira tickets (one per problem). Both are connected from Settings and checked before saving. The API checks every 15 minutes on its own; alerts are deduplicated and failed deliveries retried. |
 | **Audit log** | Who signed in, and who changed people, API keys, budgets or alert settings (from the dashboard or the server CLI), with before → after values. Secrets are never recorded. |
 | **Team access** | One super admin, plus any number of admins, members and viewers; only the super admin can add or change admins, and hands the role over rather than sharing it. Limit anyone to their own teams and every page, filter and API call shows only those teams' spend. Invite people and manage API keys from Settings. |
-| **Savings insights** | Ranked by estimated $/month: frontier models on light traffic, uncached long prompts, money spent on failed calls. |
-| **Ingestion** | Zero-dependency Python and TypeScript SDKs (background batching, retries, context-based attribution) with a LangChain callback handler and Vercel AI SDK middleware, an OTLP/HTTP receiver for OpenTelemetry GenAI spans, and a receiver for Claude Code's telemetry. Nothing sits in your request path. |
+| **Savings insights** | Ranked by estimated $/month: frontier models on light traffic, uncached long prompts, money spent on failed calls. A tip to use a smaller model is checked against your own scored runs, and dropped if they say it does worse. |
+| **FOCUS export** | Download usage and list cost as a [FOCUS 1.5](https://focus.finops.org) CSV, the FinOps standard, to load AI spend into the same tool as your cloud bills. |
+| **Ingestion** | Zero-dependency Python and TypeScript SDKs (background batching, retries, context-based attribution) with a LangChain callback handler and Vercel AI SDK middleware, an OTLP/HTTP receiver for OpenTelemetry GenAI spans, and receivers for Claude Code, Codex and Gemini CLI telemetry. Nothing sits in your request path. |
 | **Engineering** | Email and password sign-in (scrypt hashes, HttpOnly session cookies, CSRF protection, throttled failed logins), Slack and Jira credentials encrypted at rest with a key kept outside the database, idempotent ingestion that stays correct under concurrent writes (`ON CONFLICT DO NOTHING`), hashed API keys, per-key and per-IP rate limiting (shared across replicas via Redis), structured JSON logs with request IDs, Prometheus metrics, Alembic migrations, health checks, and CI that runs against SQLite, Postgres and the full Docker stack. |
 
 ## Screenshots
@@ -62,6 +63,8 @@ Burnrate answers these from one place. It doesn't sit in the request path, so no
 | ![Forecast](docs/screenshots/forecast.png) | ![Insights](docs/screenshots/insights.png) |
 | **Billing reconciliation** | **Explore by feature** |
 | ![Reconciliation](docs/screenshots/reconciliation.png) | ![Explore](docs/screenshots/explore.png) |
+| **Traces and cost per success** | **Budgets & alerts** |
+| ![Traces](docs/screenshots/traces.png) | ![Budgets](docs/screenshots/budgets.png) |
 
 ## Quickstart
 
@@ -75,6 +78,8 @@ make seed       # 90 days of demo data into SQLite
 make dev        # API on :8000 (docs at /docs), dashboard on :3000
 make test       # backend + Python SDK tests
 ```
+
+Updating an existing local copy? Bring its database up to date first: `cd backend && .venv/bin/alembic upgrade head`. (Docker does this on start.)
 
 The dashboard is open until you create the first login. After that, everyone has to sign in:
 
@@ -191,6 +196,25 @@ export OTEL_RESOURCE_ATTRIBUTES="burnrate.team=platform"                   # opt
 
 The `claude_code.token.usage` and `claude_code.cost.usage` counters become usage events under project `claude-code`, attributed by `user.email`, model and session. Burnrate prices them from its registry. For models it doesn't have a price for yet, it falls back to the cost Claude Code reports.
 
+**Codex and Gemini CLI** send logs to the same receiver. For Codex, in `~/.codex/config.toml`:
+
+```toml
+[otel]
+exporter = { otlp-http = { endpoint = "https://burnrate.internal/v1/otlp/v1/logs", protocol = "json", headers = { "x-api-key" = "br_live_…" } } }
+```
+
+For Gemini CLI:
+
+```bash
+export GEMINI_TELEMETRY_ENABLED=true
+export GEMINI_TELEMETRY_OTLP_ENDPOINT=https://burnrate.internal/v1/otlp
+export GEMINI_TELEMETRY_OTLP_PROTOCOL=http
+export GEMINI_TELEMETRY_OTLP_HEADERS="X-API-Key=br_live_…"
+export GEMINI_TELEMETRY_LOG_PROMPTS=false                                  # on by default; Burnrate doesn't store prompts
+```
+
+Calls made with an API key are priced like any other. Engineers signed in with a ChatGPT or Google plan don't pay per token, so their usage is recorded with its tokens at $0, under the providers `chatgpt` and `gemini-code-assist`.
+
 **Cursor and GitHub Copilot** (admin APIs, no client changes):
 
 ```bash
@@ -200,7 +224,7 @@ burnrate sync cursor --days 30
 burnrate sync copilot --days 30
 ```
 
-Cursor's usage events become one Burnrate event per request (project `cursor`, attributed by user email, with tokens and what Cursor charged). Copilot spend comes from GitHub's billing usage report, one event per day and SKU (seats, premium requests) under project `github-copilot`. Both are costed at what the tool charged, so they are left out of reconciliation.
+Cursor's usage events become one Burnrate event per request (project `cursor`, attributed by user email, with tokens and what Cursor charged). Copilot spend comes from GitHub's billing usage report, one event per day and SKU (seats, premium requests) under project `github-copilot`, with AI credits split by model where GitHub reports them. Both are costed at what the tool charged, so they are left out of reconciliation.
 
 **Traces and quality scores.** Calls that share a `trace_id` are one trace (an agent run, one ticket, one question). The SDKs set it from their attribution context, OpenTelemetry spans carry it, and Langfuse imports keep Langfuse's. Send quality scores, from your evals or users' thumbs up, to show next to each trace's cost:
 
@@ -209,6 +233,8 @@ curl -X POST localhost:8000/v1/scores -H "X-API-Key: $KEY" -H 'content-type: app
   "scores": [{"trace_id": "run_42", "name": "resolved", "value": true, "id": "run_42:resolved"},
              {"trace_id": "run_42", "name": "helpfulness", "value": 0.8}]}'
 ```
+
+**Cost per success** counts a run as successful when all its yes/no scores say yes. To choose which scores count, or to use a numeric one, set `BURNRATE_SUCCESS_SCORES`, for example `resolved, helpfulness>=0.7`. Runs without such a score are left out rather than guessed at.
 
 `burnrate sync langfuse` imports Langfuse's scores too. To link traces to wherever your prompts live, set `BURNRATE_TRACE_URL_TEMPLATE` (for example `https://phoenix.internal/projects/default/traces/{trace_id}`); Langfuse traces link back to Langfuse on their own.
 
@@ -227,6 +253,22 @@ export BURNRATE_OPENAI_ADMIN_KEY=sk-admin-…  BURNRATE_ANTHROPIC_ADMIN_KEY=sk-a
 burnrate sync all --days 31   # every configured connector, including Cursor and Copilot
 ```
 
+Google has no cost API. Turn on its [billing export to BigQuery](https://docs.cloud.google.com/billing/docs/how-to/export-data-bigquery) ("Standard usage cost"), then give Burnrate a service account that can read it ([setup](docs/deploy.md#google-bills)):
+
+```bash
+export BURNRATE_GOOGLE_BILLING_TABLE=my-project.billing.gcp_billing_export_v1_0123AB_4567CD_89EF01
+export BURNRATE_GOOGLE_BILLING_CREDENTIALS=/secrets/burnrate-billing.json
+burnrate sync google --days 31
+```
+
+**Export to FinOps tools:** click **FOCUS CSV** on the Explore page, or run:
+
+```bash
+burnrate export-focus --days 30 --out burnrate-focus.csv
+```
+
+Burnrate's figures go in `ListCost`. `BilledCost` is 0, as FOCUS requires from anyone but the company issuing the invoice, so nothing is counted twice when the provider's own bill is loaded too. Customers and users are left out unless you add `--include customer` or `--include user`.
+
 ## Demo dataset
 
 `burnrate seed` generates a fictional SaaS company with 14 AI workloads across 6 products (including Claude Code), 6 teams and 10 customers (about 290k calls over 90 days). It contains planted problems for the dashboard to find:
@@ -237,7 +279,7 @@ burnrate sync all --days 31   # every configured connector, including Cursor and
 - **Opus used for sentiment tagging** (900-token prompts) → model-downgrade insight
 - **Claude Code** usage across 8 engineers, with one power user → per-engineer breakdown
 - **12k-token RAG prompts with no caching** → prompt-caching insight
-- a **Google bill running 4.7% above estimate** → reconciliation flag
+- a **Google bill running 4.7% above estimate** → reconciliation flag, explained by Google Search grounding, which is billed per search
 
 ## Tech
 
@@ -256,14 +298,14 @@ docs/            architecture, event schema, API contract, deployment, demo scri
 
 Burnrate is a complete, tested reference implementation, not yet a hosted service:
 
-- **Verified:** 130 backend tests and SDK tests in both languages. The LangChain handler was also checked against `langchain-core` 1.7, and the AI SDK middleware against `ai` 5 and 6. CI runs ingestion against real Postgres and boots the whole Docker stack end to end.
+- **Verified:** 189 backend tests and SDK tests in both languages. The LangChain handler was also checked against `langchain-core` 1.7, and the AI SDK middleware against `ai` 5 and 6. CI runs ingestion against real Postgres and boots the whole Docker stack end to end.
 - **Not yet built:** multi-tenant organizations, SSO, sending email (invite and reset links are copied and sent by the admin), storing prompts and responses (by design: traces link to Langfuse, Phoenix or your own tool for those), and a built-in scheduler for billing sync (use cron; see [deploy.md](docs/deploy.md)).
-- **Check before relying on numbers:** model prices in [`pricing.yaml`](backend/src/burnrate/data/pricing.yaml) were last checked against OpenAI, Anthropic, Google and Mistral's published prices on 2026-11-13; long-prompt surcharges and longer cache tiers are not modelled (see the file's header). The OpenAI billing, Cursor, GitHub Copilot, LiteLLM and Langfuse connectors, and the Slack and Jira alert integrations, are tested against stand-ins built from each API's docs, not yet against the live services.
+- **Check before relying on numbers:** model prices in [`pricing.yaml`](backend/src/burnrate/data/pricing.yaml) were last checked against OpenAI, Anthropic and Google's published prices on 2026-12-24 (Mistral's output prices on 2026-11-13). `burnrate check-prices` compares them with the community-kept [genai-prices](https://github.com/pydantic/genai-prices) list; long-prompt surcharges and longer cache tiers are not modelled (see the file's header). The OpenAI, Anthropic and Google billing connectors, the Cursor, GitHub Copilot, LiteLLM and Langfuse imports, the Codex and Gemini CLI receivers, and the Slack and Jira alert integrations, are tested against stand-ins built from each API's docs, not yet against the live services.
 
 ## Roadmap
 
 - LlamaIndex callbacks
-- More coding agents (Codex, Windsurf), and Copilot premium requests broken down by model
+- More coding agents (Windsurf)
 - Email alerts and invites, and per-team alert channels
 - Multi-tenant orgs and SSO
 - Hosted demo

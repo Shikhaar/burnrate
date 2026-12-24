@@ -22,7 +22,7 @@ import {
   Td,
   Th,
 } from "@/components/ui";
-import { useReconciliation, type Reconciliation, type ReconciliationStatus } from "@/lib/api";
+import { useReconciliation, type BillComparison, type Reconciliation, type ReconciliationStatus, type TokenType } from "@/lib/api";
 import { providerColor, providerLabel, providerRank } from "@/lib/colors";
 import { changePct, day, dayLong, pct, usd, usdCompact } from "@/lib/format";
 import { useDays } from "@/lib/use-days";
@@ -143,8 +143,107 @@ export default function ReconciliationPage() {
         </CardBody>
       </Card>
 
+      {d ? <GapDetail data={d} /> : null}
+
       <DailyChart query={q} />
     </>
+  );
+}
+
+const TOKEN_LABEL: Record<TokenType, string> = {
+  input: "Input",
+  cached_input: "Cached input",
+  cache_write: "Cache writes",
+  output: "Output",
+  not_split: "Not split by type",
+};
+
+const signed = (n: number) => `${n > 0 ? "+" : ""}${usd(n)}`;
+
+function CompareTable({ label, rows, mono }: { label: string; rows: (BillComparison & { name: string })[]; mono?: boolean }) {
+  return (
+    <Table>
+      <thead>
+        <tr>
+          <Th>{label}</Th>
+          <Th align="right">Estimated</Th>
+          <Th align="right">Billed</Th>
+          <Th align="right">Delta</Th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((r) => (
+          <tr key={r.name}>
+            <Td className={mono ? "font-mono text-[12px] text-fg" : "text-fg"}>{r.name}</Td>
+            <Td align="right" className="text-fg-2">{usd(r.estimated_usd)}</Td>
+            <Td align="right" className="text-fg-2">{usd(r.billed_usd)}</Td>
+            <Td align="right" className="font-medium text-fg">{signed(r.delta_usd)}</Td>
+          </tr>
+        ))}
+      </tbody>
+    </Table>
+  );
+}
+
+function ChargeList({ title, rows, mono }: { title: string; rows: { name: string; billed_usd: number }[]; mono?: boolean }) {
+  if (!rows.length) return null;
+  return (
+    <div>
+      <p className="mb-1.5 text-xs font-medium text-fg-2">{title}</p>
+      <ul className="space-y-1 text-sm">
+        {rows.map((r) => (
+          <li key={r.name} className="flex items-baseline justify-between gap-3">
+            <span className={mono ? "min-w-0 truncate font-mono text-[12px] text-muted" : "min-w-0 truncate text-muted"} title={r.name}>{r.name}</span>
+            <span className="tnum text-fg">{usd(r.billed_usd)}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** The gap for one provider, split by model and token type, with the charges no token count can predict. */
+function GapDetail({ data }: { data: Reconciliation }) {
+  const [selected, setSelected] = useState<string | null>(null);
+  const items = data.items.filter((i) => i.detail).sort((a, b) => Math.abs(b.delta_pct ?? 0) - Math.abs(a.delta_pct ?? 0));
+  const item = items.find((i) => i.provider === selected) ?? items[0];
+  if (!item?.detail) return null;
+  const { detail } = item;
+  const tokenGap = detail.models.reduce((s, m) => s + m.delta_usd, 0);
+  return (
+    <Card className="mb-6">
+      <CardHeader
+        title="Where the gap is"
+        description={`${detail.days} day${detail.days === 1 ? "" : "s"} with an itemized bill from ${providerLabel(item.provider)}`}
+        actions={
+          items.length > 1 ? (
+            <Segmented
+              size="sm"
+              ariaLabel="Provider to explain"
+              value={item.provider}
+              onChange={setSelected}
+              options={items.map((i) => ({ value: i.provider, label: providerLabel(i.provider) }))}
+            />
+          ) : null
+        }
+      />
+      <CardBody className="space-y-5">
+        <p className="text-sm text-fg-2">
+          Tokens were billed <span className="tnum font-medium text-fg">{signed(tokenGap)}</span> against the estimate. Charges that
+          aren&apos;t for tokens added <span className="tnum font-medium text-fg">{usd(detail.other_charges_usd)}</span>.
+        </p>
+        <div className="grid grid-cols-1 gap-x-14 gap-y-6 xl:grid-cols-2">
+          <CompareTable label="Model" mono rows={detail.models.map((m) => ({ ...m, name: m.model }))} />
+          <CompareTable label="Token type" rows={detail.token_types.map((t) => ({ ...t, name: TOKEN_LABEL[t.token_type] ?? t.token_type }))} />
+        </div>
+        {detail.other_charges.length || detail.api_keys.length ? (
+          <div className="grid grid-cols-1 gap-x-14 gap-y-6 xl:grid-cols-2">
+            <ChargeList title="Not for tokens" rows={detail.other_charges} />
+            <ChargeList title="Billed per API key" mono rows={detail.api_keys.map((k) => ({ name: k.api_key_id, billed_usd: k.billed_usd }))} />
+          </div>
+        ) : null}
+      </CardBody>
+    </Card>
   );
 }
 

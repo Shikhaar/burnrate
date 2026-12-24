@@ -14,7 +14,7 @@ it is derived into `event_costs` using the versioned price registry, so a pricin
 | `project`, `feature`, `team`, `environment`, `customer_id`, `user_id`, `trace_id` | string? | Attribution dimensions. Calls sharing a `trace_id` form one trace (an agent run, a request chain) on the Traces page. |
 | `input_tokens` | int | **Uncached** prompt tokens. |
 | `cached_input_tokens` | int | Prompt tokens read from cache. |
-| `cache_write_tokens` | int | Prompt tokens written to cache (Anthropic). |
+| `cache_write_tokens` | int | Prompt tokens written to cache, for providers that charge for it. |
 | `output_tokens` | int | Completion tokens **including** reasoning tokens. |
 | `reasoning_tokens` | int | Informational subset of `output_tokens`. |
 | `latency_ms`, `status` | | `status` ∈ `success`, `error`, `timeout`, `cancelled`. Failed calls are still priced: providers bill them. |
@@ -29,7 +29,9 @@ it is derived into `event_costs` using the versioned price registry, so a pricin
 | OpenAI (Responses) | `input_tokens`, `input_tokens_details.cached_tokens`, `output_tokens_details.reasoning_tokens` | same as above |
 | Anthropic | `input_tokens` already excludes cache; `cache_read_input_tokens`; `cache_creation_input_tokens` | 1:1 |
 | Gemini | `prompt_token_count` includes cached; `cached_content_token_count`; `thoughts_token_count` billed as output | `input = prompt − cached`, `output = candidates + thoughts` |
-| OpenTelemetry GenAI | `gen_ai.usage.input_tokens` (full prompt), `gen_ai.usage.cache_read_input_tokens`, `gen_ai.usage.cache_creation_input_tokens` | `input = total − reads − writes` |
+| OpenTelemetry GenAI | `gen_ai.usage.input_tokens` (full prompt), `gen_ai.usage.cache_read.input_tokens`, `gen_ai.usage.cache_write.input_tokens` (and their older names) | `input = total − reads − writes`. Only model calls count: tool spans are skipped, and an `invoke_agent` span is used only when its trace has no model calls, because its totals repeat theirs |
+| Codex logs | `codex.sse_event` with `response.completed`: input includes cached | `input = input − cached`. Signed in with a ChatGPT plan: provider `chatgpt`, $0 |
+| Gemini CLI logs | `gemini_cli.api_response`: thinking and tool-result tokens counted apart | `input = prompt − cached + tool results`, `output = answer + thoughts`. Signed in with a Google plan: provider `gemini-code-assist`, $0 |
 
 ## LiteLLM
 

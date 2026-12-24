@@ -1,3 +1,7 @@
+import csv
+import io
+import json
+
 import pytest
 from sqlalchemy import select
 
@@ -53,6 +57,8 @@ def test_team_limited_user_never_sees_other_teams(client, seeded):
     assert {e["team"] for e in events["items"]} == {mine}
     ts = client.get("/api/timeseries?group_by=team&days=30").json()
     assert ts["series_keys"] == [mine]
+    export = csv.DictReader(io.StringIO(client.get("/api/export/focus?days=30").text))
+    assert {json.loads(r["Tags"])["team"] for r in export} == {mine}
     # Everything else still works, on filtered data.
     for path in ("/api/anomalies", "/api/forecast", "/api/insights", "/api/pricing", "/api/budgets"):
         assert client.get(path).status_code == 200, path

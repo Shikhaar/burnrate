@@ -217,6 +217,11 @@ class BilledCost(Base):
     day: Mapped[date] = mapped_column(Date, index=True)
     line_item: Mapped[str] = mapped_column(String(200), default="total")
     amount_usd: Mapped[float] = mapped_column(Float)
+    # What the charge is for, when the provider says. Token types: input | cached_input | cache_write | output;
+    # empty for charges that aren't for tokens. api_key_id is the provider's id for the key, not the key.
+    model: Mapped[str | None] = mapped_column(String(120))
+    token_type: Mapped[str | None] = mapped_column(String(20))
+    api_key_id: Mapped[str | None] = mapped_column(String(100))
     source: Mapped[str] = mapped_column(String(30), default="api")
     synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -240,7 +245,7 @@ class Alert(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     dedupe_key: Mapped[str] = mapped_column(String(200), unique=True)
-    kind: Mapped[str] = mapped_column(String(30))  # budget | anomaly
+    kind: Mapped[str] = mapped_column(String(30))  # budget | anomaly | runaway
     severity: Mapped[str] = mapped_column(String(10))
     title: Mapped[str] = mapped_column(String(300))
     detail: Mapped[str] = mapped_column(String(1000))

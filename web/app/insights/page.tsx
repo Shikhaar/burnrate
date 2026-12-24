@@ -3,8 +3,8 @@
 import { ArrowDownWideNarrow, DatabaseZap, Lightbulb, PiggyBank, Sparkles, TriangleAlert } from "lucide-react";
 import type { ReactNode } from "react";
 import { Badge, Card, DataState, EmptyState, PageHeader, ShareBar, Skeleton } from "@/components/ui";
-import { useInsights, type Insight } from "@/lib/api";
-import { titleCase, usd, usdCompact } from "@/lib/format";
+import { useInsights, type Insight, type RoutingEvidence } from "@/lib/api";
+import { num, share, titleCase, usd, usdCompact } from "@/lib/format";
 
 const KIND: Record<string, { label: string; icon: ReactNode }> = {
   model_downgrade: { label: "Model routing", icon: <ArrowDownWideNarrow className="size-4" aria-hidden /> },
@@ -22,6 +22,25 @@ function scopeText(scope: Insight["scope"]): string | null {
   return Object.entries(scope)
     .map(([k, v]) => `${k}: ${String(v)}`)
     .join(" · ");
+}
+
+/** What the user's own scored runs say about switching to the smaller model. */
+function Evidence({ evidence: e }: { evidence: RoutingEvidence }) {
+  if (e.status === "untested")
+    return (
+      <p className="mt-3 text-xs text-muted">
+        <Badge>Not tested</Badge> Score at least {e.needed_runs} runs on each model to check quality: {num(e.large_runs)} so far on the
+        current model, {num(e.small_runs)} on the smaller one.
+      </p>
+    );
+  const supported = e.status === "supported";
+  return (
+    <p className="mt-3 text-xs text-muted">
+      <Badge tone={supported ? "ok" : "warn"}>{supported ? "Backed by your scores" : "Too close to call"}</Badge> {share(e.small_success_rate, 0)}{" "}
+      of {num(e.small_runs)} runs succeeded on the smaller model, against {share(e.large_success_rate, 0)} of {num(e.large_runs)} on the
+      current one.
+    </p>
+  );
 }
 
 export default function InsightsPage() {
@@ -107,7 +126,8 @@ export default function InsightsPage() {
                       </div>
                     </div>
                     <h3 className="mt-3 text-sm font-semibold leading-snug text-fg">{it.title}</h3>
-                    <p className="mt-1.5 flex-1 text-sm leading-relaxed text-muted">{it.detail}</p>
+                    <p className="mt-1.5 text-sm leading-relaxed text-muted">{it.detail}</p>
+                    <div className="flex-1">{it.evidence ? <Evidence evidence={it.evidence} /> : null}</div>
                     <div className="mt-4 flex items-center gap-3">
                       {scope ? <span className="truncate rounded-md bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] text-fg-2">{scope}</span> : null}
                       <div className="ml-auto w-28 shrink-0">

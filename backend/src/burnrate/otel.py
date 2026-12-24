@@ -1,17 +1,24 @@
-"""Map OTLP/JSON spans that follow the OpenTelemetry GenAI semantic conventions to usage events.
+"""Map OTLP/JSON telemetry to usage events: GenAI spans, and what coding agents report about themselves.
 
-Recognized span attributes:
-  gen_ai.system / gen_ai.provider.name      -> provider
+Spans follow the OpenTelemetry GenAI semantic conventions. Recognized span attributes (older names that
+instrumentations still emit are accepted too):
+  gen_ai.provider.name / gen_ai.system         -> provider
   gen_ai.response.model / gen_ai.request.model -> model
-  gen_ai.operation.name                     -> operation
-  gen_ai.usage.input_tokens / output_tokens -> tokens
-  gen_ai.usage.cache_read_input_tokens / cache_creation_input_tokens (when present)
+  gen_ai.operation.name                        -> operation
+  gen_ai.usage.input_tokens / output_tokens    -> tokens
+  gen_ai.usage.cache_read.input_tokens / cache_write.input_tokens (formerly cache_creation)
+  gen_ai.usage.reasoning.output_tokens         -> reasoning tokens (part of output)
   burnrate.project / feature / team / customer_id, deployment.environment -> attribution
+
+One model call must become exactly one event. The conventions also define spans *around* model calls,
+and an `invoke_agent` span repeats the summed tokens of the calls inside it, so counting both would
+double the cost. Only model calls are counted; see `spans_to_events` for the one exception.
 """
 
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Callable
 from datetime import UTC, datetime
 
 from pydantic import ValidationError
@@ -19,7 +26,16 @@ from pydantic import ValidationError
 from burnrate.schemas import EventIn, IngestError
 
 PROVIDER_ALIASES = {"az.ai.openai": "openai", "azure.ai.openai": "openai", "gcp.gemini": "google",
-                    "gcp.vertex_ai": "google", "aws.bedrock": "bedrock", "gemini": "google"}
+                    "gcp.vertex_ai": "google", "gcp.gen_ai": "google", "aws.bedrock": "bedrock",
+                    "gemini": "google", "mistral_ai": "mistral"}
+
+AGENT_OPERATION = "invoke_agent"
+# Operations that aren't a model call. Any model call they lead to has a span of its own.
+NOT_MODEL_CALLS = {
+    "create_agent", "invoke_workflow", "invoke_runner", "plan", "execute_tool", "retrieval", "fetch_response",
+    "user_speech", "create_memory", "create_memory_store", "delete_memory", "delete_memory_store",
+    "search_memory", "update_memory", "upsert_memory",
+}
 
 
 def _attr_value(v: dict):
@@ -41,8 +57,22 @@ def _int(v) -> int:
 BAD_INPUT = (ValidationError, ValueError, TypeError, KeyError, OverflowError)
 
 
-def spans_to_events(payload: dict) -> tuple[list[EventIn], list[IngestError]]:
-    events: list[EventIn] = []
+def _no_traces(_: set[str]) -> set[str]:
+    return set()
+
+
+def spans_to_events(
+    payload: dict, counted_traces: Callable[[set[str]], set[str]] = _no_traces
+) -> tuple[list[EventIn], list[IngestError]]:
+    """Usage events for the model calls in an OTLP trace export.
+
+    Some frameworks report only the agent run and not its model calls. Such an `invoke_agent` span is
+    the only record of that spend, so it is kept when its trace has no model calls of its own, neither
+    in this export nor, as `counted_traces` answers for a set of trace ids, stored from an earlier one.
+    (An agent span ends after the calls inside it, so those are exported first or alongside it.)
+    """
+    calls: list[EventIn] = []
+    agents: list[EventIn] = []
     errors: list[IngestError] = []
     idx = -1
     for rs in payload.get("resourceSpans", []):
@@ -56,8 +86,14 @@ def spans_to_events(payload: dict) -> tuple[list[EventIn], list[IngestError]]:
                     errors.append(IngestError(index=idx, error=_describe(e)))
                     continue
                 if event is not None:
-                    events.append(event)
-    return events, errors
+                    (agents if event.operation == AGENT_OPERATION else calls).append(event)
+
+    agents = [e for e in agents if e.input_tokens or e.cached_input_tokens or e.cache_write_tokens or e.output_tokens]
+    if agents:
+        counted = {e.trace_id for e in calls}
+        counted |= counted_traces({e.trace_id for e in agents if e.trace_id} - counted)
+        calls += [e for e in agents if e.trace_id not in counted]
+    return calls, errors
 
 
 def _describe(e: Exception) -> str:
@@ -71,13 +107,18 @@ def _span_to_event(span: dict, resource: dict) -> EventIn | None:
     provider = a.get("gen_ai.provider.name") or a.get("gen_ai.system")
     if not provider:
         return None  # not a GenAI span
+    operation = str(a.get("gen_ai.operation.name") or "chat")
+    if operation in NOT_MODEL_CALLS:
+        return None
     provider = PROVIDER_ALIASES.get(str(provider).lower(), str(provider).lower())
     # Current names first, then the older prompt/completion names some instrumentations still emit.
     input_total = _int(a.get("gen_ai.usage.input_tokens") or a.get("gen_ai.usage.prompt_tokens"))
     output = _int(a.get("gen_ai.usage.output_tokens") or a.get("gen_ai.usage.completion_tokens"))
     cache_read = _int(a.get("gen_ai.usage.cache_read_input_tokens") or a.get("gen_ai.usage.cache_read.input_tokens"))
-    cache_write = _int(a.get("gen_ai.usage.cache_creation_input_tokens")
-                       or a.get("gen_ai.usage.cache_creation.input_tokens"))
+    cache_write = _int(a.get("gen_ai.usage.cache_write.input_tokens")
+                       or a.get("gen_ai.usage.cache_creation.input_tokens")
+                       or a.get("gen_ai.usage.cache_creation_input_tokens"))
+    reasoning = _int(a.get("gen_ai.usage.reasoning.output_tokens"))
     start_ns = _int(span.get("startTimeUnixNano"))
     end_ns = _int(span.get("endTimeUnixNano"))
     status_code = (span.get("status") or {}).get("code")
@@ -87,7 +128,7 @@ def _span_to_event(span: dict, resource: dict) -> EventIn | None:
         timestamp=datetime.fromtimestamp(start_ns / 1e9, UTC) if start_ns else None,
         provider=provider,
         model=a.get("gen_ai.response.model") or a.get("gen_ai.request.model") or "unknown",
-        operation=a.get("gen_ai.operation.name") or "chat",
+        operation=operation,
         project=a.get("burnrate.project") or a.get("service.name") or "default",
         feature=a.get("burnrate.feature"),
         team=a.get("burnrate.team"),
@@ -100,6 +141,7 @@ def _span_to_event(span: dict, resource: dict) -> EventIn | None:
         cached_input_tokens=cache_read,
         cache_write_tokens=cache_write,
         output_tokens=output,
+        reasoning_tokens=reasoning,
         latency_ms=(end_ns - start_ns) // 1_000_000 if start_ns and end_ns else None,
         status="error" if status_code in (2, "STATUS_CODE_ERROR") else "success",
     )
@@ -177,3 +219,88 @@ def metrics_to_events(payload: dict) -> tuple[list[EventIn], list[IngestError]]:
         except BAD_INPUT as e:
             errors.append(IngestError(index=-1, error=_describe(e)))
     return events, errors
+
+
+# ---- Codex and Gemini CLI (coding-agent) log events ----------------------------------------------
+# Both report one log event per model response. Signed in with a subscription, a response costs nothing
+# extra, so it is stored at $0 under a provider of its own: the tokens stay visible, without inventing
+# spend or upsetting the comparison with the API bill.
+
+CODEX_EVENT = "codex.sse_event"
+GEMINI_CLI_EVENT = "gemini_cli.api_response"
+CODEX_PLAN_PROVIDER = "chatgpt"
+GEMINI_PLAN_PROVIDER = "gemini-code-assist"
+GEMINI_PLAN_LOGINS = {"oauth-personal", "cloud-shell"}
+SUBSCRIPTION_PROVIDERS = {CODEX_PLAN_PROVIDER, GEMINI_PLAN_PROVIDER}
+
+
+def logs_to_events(payload: dict) -> tuple[list[EventIn], list[IngestError]]:
+    events: list[EventIn] = []
+    errors: list[IngestError] = []
+    idx = -1
+    for rl in payload.get("resourceLogs", []):
+        resource = _attrs(rl.get("resource", {}).get("attributes", []))
+        for sl in rl.get("scopeLogs", []):
+            for record in sl.get("logRecords", []):
+                idx += 1
+                try:
+                    a = {**resource, **_attrs(record.get("attributes", []))}
+                    name = a.get("event.name")
+                    if name == CODEX_EVENT and a.get("event.kind") == "response.completed":
+                        events.append(_codex_event(a, record))
+                    elif name == GEMINI_CLI_EVENT:
+                        events.append(_gemini_cli_event(a, record))
+                except BAD_INPUT as e:
+                    errors.append(IngestError(index=idx, error=_describe(e)))
+    return events, errors
+
+
+def _codex_event(a: dict, record: dict) -> EventIn:
+    prompt, cached = _int(a.get("input_token_count")), _int(a.get("cached_token_count"))
+    written = _int(a.get("cache_write_token_count"))
+    return _agent_log_event(
+        a, record, tool="codex", session=a.get("conversation.id"),
+        provider="openai", plan=CODEX_PLAN_PROVIDER if str(a.get("auth_mode")).lower() == "chatgpt" else None,
+        input_tokens=max(0, prompt - cached - written), cached_input_tokens=cached, cache_write_tokens=written,
+        output_tokens=_int(a.get("output_token_count")), reasoning_tokens=_int(a.get("reasoning_token_count")),
+    )
+
+
+def _gemini_cli_event(a: dict, record: dict) -> EventIn:
+    prompt, cached = _int(a.get("input_token_count")), _int(a.get("cached_content_token_count"))
+    thoughts = _int(a.get("thoughts_token_count"))
+    return _agent_log_event(
+        a, record, tool="gemini-cli", session=a.get("session.id"),
+        provider="google", plan=GEMINI_PLAN_PROVIDER if a.get("auth_type") in GEMINI_PLAN_LOGINS else None,
+        # Gemini counts tool-result prompts and thinking apart from the prompt and the answer.
+        input_tokens=max(0, prompt - cached) + _int(a.get("tool_token_count")), cached_input_tokens=cached,
+        output_tokens=_int(a.get("output_token_count")) + thoughts, reasoning_tokens=thoughts,
+        latency_ms=_int(a.get("duration_ms")) or None,
+    )
+
+
+def _agent_log_event(a: dict, record: dict, *, tool: str, session: str | None, provider: str, plan: str | None,
+                     **usage) -> EventIn:
+    stamp = a.get("event.timestamp")
+    if stamp:
+        ts = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+    else:
+        ns = _int(record.get("timeUnixNano") or record.get("observedTimeUnixNano"))
+        ts = datetime.fromtimestamp(ns / 1e9, UTC) if ns else None
+    identity = "|".join(str(v) for v in (session, stamp or ts, a.get("model"), *sorted(usage.items())))
+    return EventIn(
+        request_id=f"{tool}:{hashlib.sha256(identity.encode()).hexdigest()}" if session and ts else None,
+        timestamp=ts,
+        provider=plan or provider,
+        model=a.get("model") or "unknown",
+        operation="coding_agent",
+        project=a.get("burnrate.project") or tool,
+        feature=tool,
+        team=a.get("burnrate.team") or a.get("team"),
+        environment=a.get("deployment.environment") or "development",
+        user_id=a.get("user.email") or a.get("user.account_id"),
+        trace_id=(session or "")[:64] or None,
+        provider_reported_cost_usd=0.0 if plan else None,
+        attributes={k: a[k] for k in ("app.version", "terminal.type", "auth_mode", "auth_type") if a.get(k)},
+        **usage,
+    )

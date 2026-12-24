@@ -36,12 +36,16 @@ state lives in Postgres.
 | `BURNRATE_ALERT_WEBHOOK_URL` | Slack-compatible incoming webhook. Optional: admins can connect Slack from Settings instead, which takes priority |
 | `BURNRATE_SECRET_KEY` | Encrypts the Slack link and Jira token saved from Settings; required to save them. `burnrate generate-secret-key` makes one. See [Encrypted secrets](#encrypted-secrets) |
 | `BURNRATE_ALERT_INTERVAL_MINUTES` | How often the API checks for new alerts (default 15; `0` = off, use `burnrate alerts` from cron) |
+| `BURNRATE_RUNAWAY_RUN_USD` | Alert on any agent run that is still going and has cost this much, whatever is normal for it (default 50; `0` = off) |
+| `BURNRATE_SUCCESS_SCORES` | Which trace scores mean a run succeeded, e.g. `resolved, helpfulness>=0.7`. Unset = every yes/no score must be yes |
 | `BURNRATE_LOG_FORMAT` / `BURNRATE_LOG_LEVEL` | `json` for log pipelines (default `text`); level defaults to `INFO` |
 | `BURNRATE_INGEST_RATE_LIMIT_PER_MINUTE` | Requests per minute per ingest API key (default 1200; `0` disables) |
 | `BURNRATE_API_RATE_LIMIT_PER_MINUTE` | Requests per minute per client IP on `/api/*` (default 600; `0` disables) |
 | `BURNRATE_TRUSTED_PROXIES` | Comma-separated addresses of your own reverse proxies / load balancers. Only requests arriving from these have their `X-Forwarded-For` header used for the client address in the audit log; unset = the direct connection's address |
 | `BURNRATE_REDIS_URL` | e.g. `redis://redis:6379/0`. Shares rate limits across API replicas; unset = per-process limits |
 | `BURNRATE_OPENAI_ADMIN_KEY` / `BURNRATE_ANTHROPIC_ADMIN_KEY` | Billing sync for reconciliation. Full admin keys: see [Keys and access](#keys-and-access) |
+| `BURNRATE_GOOGLE_BILLING_TABLE` / `BURNRATE_GOOGLE_BILLING_CREDENTIALS` | Google's bill, from its BigQuery export: `project.dataset.table`, and the path to a service account's JSON key. See [Google bills](#google-bills) |
+| `BURNRATE_GOOGLE_BILLING_LOCATION` / `BURNRATE_GOOGLE_BILLING_SERVICES` | The dataset's location, unless it is US or EU; and which services on the bill to count (default `Vertex AI, Gemini API`) |
 | `BURNRATE_CURSOR_ADMIN_KEY` | Cursor team admin API key; `burnrate sync cursor` imports per-request usage. Full admin key |
 | `BURNRATE_GITHUB_TOKEN` / `BURNRATE_GITHUB_ORG` | Token of an org owner or billing manager, and the org; `burnrate sync copilot` imports Copilot spend |
 | `BURNRATE_LITELLM_URL` / `BURNRATE_LITELLM_API_KEY` | LiteLLM proxy URL and a key that can read spend logs; `burnrate sync litellm` imports its calls |
@@ -120,7 +124,9 @@ test message, saving the link only if it arrives. The page shows when alerts wer
 delivered, and the last delivery error if any. A link saved there takes priority over
 `BURNRATE_ALERT_WEBHOOK_URL`.
 
-The API checks budgets and spend spikes itself every `BURNRATE_ALERT_INTERVAL_MINUTES` (default 15).
+The API checks budgets, spend spikes and runaway agent runs itself every `BURNRATE_ALERT_INTERVAL_MINUTES`
+(default 15). Keep the interval at 30 minutes or less, because a run counts as still going if it made a
+call in the last 30 minutes.
 Running several API replicas is fine: each condition alerts once, however many check it. Set the
 interval to `0` to turn the timer off and run `burnrate alerts` from cron instead.
 
@@ -130,7 +136,8 @@ the project key and the ticket type. Burnrate checks the login, project and tick
 saving, without creating anything; **Create test ticket** files one on purpose. By default only
 serious alerts (budget exceeded, high-severity spikes) become tickets; you can include warnings too.
 Each alert files at most one ticket, even with several API replicas, and failed attempts are retried
-on later checks (up to 5). Tickets are labelled `burnrate` and `burnrate-budget` or `burnrate-anomaly`.
+on later checks (up to 5). Tickets are labelled `burnrate` and `burnrate-budget`, `burnrate-anomaly`
+or `burnrate-runaway`.
 
 The token acts as the Jira user who created it, so create a dedicated bot user that can only create
 issues in that project.
@@ -192,21 +199,42 @@ usage reports), but the keys themselves are not read-only:
 | Key | What Burnrate calls | What the key can also do |
 |---|---|---|
 | OpenAI admin key | Costs API | Manage the organization: invite and remove members, projects, API keys |
-| Anthropic admin key | Cost report | Manage the organization: members, workspaces, API keys |
+| Google service account | One query on the billing export table | Only what you grant: BigQuery Data Viewer on that dataset and Job User on its project |
+| Anthropic admin key | Usage & Cost Analytics API, or the older cost report if the key can't use it | Manage the organization: members, workspaces, API keys |
 | Cursor admin API key | Usage events | Manage team settings such as members' spend limits |
 | GitHub token | Billing usage report | Only what you grant: use a fine-grained token with the least org access the billing usage endpoint accepts (GitHub's docs for that endpoint list it) |
 | LiteLLM key | `GET /spend/logs/v2` | Depends on its role. Use the key of a `proxy_admin_viewer` user, which can read spend but change nothing; a master key can manage the whole proxy |
 | Langfuse project keys | `GET /api/public/v2/observations`, `GET /api/public/projects` | Read and write everything in that Langfuse project, prompts included. Burnrate asks only for usage, model and metadata fields, never inputs or outputs |
 
-Treat all but a read-only GitHub or LiteLLM viewer key like root credentials:
+Treat all but a read-only GitHub, LiteLLM viewer or Google service account key like root credentials:
 
 - **Keep them off the API service.** The web-facing API never uses them. Run `burnrate sync` as its
   own scheduled job (same image, different command) and give only that job the keys.
 - **Inject them from a secrets manager** (AWS Secrets Manager, Vault, Kubernetes secrets, your
   platform's secret store) as environment variables. Burnrate never writes them to its database.
 - **Skip them if you don't need them.** Without them you lose billing reconciliation and the
-  Cursor, Copilot, LiteLLM and Langfuse imports; SDK, OpenTelemetry and Claude Code ingestion are unaffected.
+  Cursor, Copilot, LiteLLM and Langfuse imports; SDK, OpenTelemetry and coding-agent ingestion are unaffected.
 - **Rotate them on the provider's side** if one may have leaked; revoking there takes effect at once.
+
+### Google bills
+
+Google reports charges only through a table in BigQuery:
+
+1. In Google Cloud, open **Billing → Billing export** and enable **Standard usage cost** to a dataset.
+   Google starts filling it from then on, so earlier months may be missing.
+2. Create a service account. Grant it **BigQuery Data Viewer** on that dataset and **BigQuery Job
+   User** on its project, then create a JSON key for it.
+3. Set `BURNRATE_GOOGLE_BILLING_TABLE` and `BURNRATE_GOOGLE_BILLING_CREDENTIALS` on the sync job, plus
+   `BURNRATE_GOOGLE_BILLING_LOCATION` if the dataset isn't in US or EU.
+
+Burnrate counts charges before tax and after discounts, but before promotional credits, which pay the
+bill rather than lower the price. Charges can arrive late, so the last two days wait for a later sync.
+Google doesn't name the model as a field, so Burnrate reads it from the SKU name. Gemini 3 Pro, 3.1 Pro
+and 3 Pro Image share SKUs and are shown together as 3.1 Pro.
+
+If a sync finds nothing, check the service names on your bill (`service.description` in the table)
+and list them in `BURNRATE_GOOGLE_BILLING_SERVICES`. BigQuery charges for the data the query reads; the
+query is limited to 20 GiB and to the days asked for.
 
 ## Logging and rate limits
 

@@ -81,6 +81,8 @@ ENGINEERS = ["priya@example.dev", "marco@example.dev", "aisha@example.dev", "che
 ENGINEER_WEIGHTS = [26, 18, 14, 12, 10, 8, 7, 5]
 CUSTOMER_FACING = {"support-agent", "rag-search", "data-extraction"}
 BILLING_DRIFT = {"openai": 1.011, "anthropic": 1.004, "google": 1.047}
+# Google's gap in the demo is searches, which are billed per query and invisible in token counts.
+NOT_FOR_TOKENS = {"google": "Vertex AI: Grounding with Google Search"}
 
 DEMO_BUDGETS = [
     ("Company AI spend", None, None, 3_400.0, 0.8),
@@ -170,6 +172,23 @@ def _build_traces(events: list[dict], seed: int, now: datetime) -> list[dict]:
     return scores
 
 
+def _demo_bills(billed: dict, rng: random.Random, now: datetime) -> list[dict]:
+    """Itemized the way the providers' own billing APIs report it."""
+    rows = []
+    for (provider, day), lines in billed.items():
+        drift, noise = BILLING_DRIFT.get(provider, 1.0), rng.uniform(0.995, 1.005)
+        extra = NOT_FOR_TOKENS.get(provider)
+        row = {"provider": provider, "day": day, "source": "demo", "synced_at": now}
+        rows += [{**row, "line_item": f"{model}: {token_type}" + (f" [{key_id}]" if key_id else ""),
+                  "amount_usd": round(cost * noise * (1.0 if extra else drift), 6), "model": model,
+                  "token_type": token_type, "api_key_id": key_id}
+                 for (model, token_type, key_id), cost in lines.items()]
+        if extra:
+            rows.append({**row, "line_item": extra, "model": None, "token_type": None, "api_key_id": None,
+                         "amount_usd": round(sum(lines.values()) * noise * (drift - 1), 6)})
+    return rows
+
+
 def generate(session: Session, days: int = 90, seed: int = 7, reset: bool = True, scale: float = 4.0) -> dict:
     rng = random.Random(seed)
     if reset:
@@ -182,7 +201,7 @@ def generate(session: Session, days: int = 90, seed: int = 7, reset: bool = True
     now = datetime.now(UTC)
     end = now.date()
     events, costs = [], []
-    billed: dict[tuple[str, date], float] = {}
+    billed: dict[tuple[str, date], dict[tuple[str, str, str | None], float]] = {}
 
     for days_ago in range(days - 1, -1, -1):
         day = end - timedelta(days=days_ago)
@@ -235,8 +254,15 @@ def generate(session: Session, days: int = 90, seed: int = 7, reset: bool = True
                     "cache_write_cost_usd": c.cache_write_cost_usd, "output_cost_usd": c.output_cost_usd,
                     "total_cost_usd": c.total_cost_usd, "method": c.method, "computed_at": now,
                 })
-                key = (w.provider, day)
-                billed[key] = billed.get(key, 0.0) + c.total_cost_usd
+                key_id = None
+                if w.provider == "anthropic":
+                    key_id = "apikey_demo_claude_code" if w.project == "claude-code" else "apikey_demo_production"
+                lines = billed.setdefault((w.provider, day), {})
+                for token_type, cost in (("input", c.input_cost_usd), ("cached_input", c.cached_input_cost_usd),
+                                         ("cache_write", c.cache_write_cost_usd), ("output", c.output_cost_usd)):
+                    if cost:
+                        line = (w.model, token_type, key_id)
+                        lines[line] = lines.get(line, 0.0) + cost
                 next_id += 1
 
     scores = _build_traces(events, seed, now)
@@ -248,11 +274,7 @@ def generate(session: Session, days: int = 90, seed: int = 7, reset: bool = True
         session.execute(text("SELECT setval(pg_get_serial_sequence('usage_events', 'id'), :v)"), {"v": next_id - 1})
 
     # Provider billing data lags ~1 day.
-    session.execute(insert(BilledCost), [
-        {"provider": p, "day": d, "line_item": "total", "source": "demo",
-         "amount_usd": round(v * BILLING_DRIFT.get(p, 1.0) * rng.uniform(0.995, 1.005), 2), "synced_at": now}
-        for (p, d), v in billed.items() if d < end
-    ])
+    session.execute(insert(BilledCost), _demo_bills({k: v for k, v in billed.items() if k[1] < end}, rng, now))
     for i in range(0, len(scores), 5_000):
         session.execute(insert(TraceScore), scores[i : i + 5_000])
     if reset:

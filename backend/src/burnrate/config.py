@@ -40,6 +40,13 @@ class Settings(BaseSettings):
     openai_admin_key: str = ""
     anthropic_admin_key: str = ""
 
+    # Google bills through a Cloud Billing export to BigQuery: the table (project.dataset.table), the path to the
+    # JSON key of a service account that can read it, and the dataset's location unless it is in US or EU.
+    google_billing_table: str = ""
+    google_billing_credentials: str = ""
+    google_billing_location: str = ""
+    google_billing_services: str = "Vertex AI, Gemini API"  # service names on the bill that sell Gemini calls
+
     # AI coding tools imported as usage events (see `burnrate sync cursor|copilot`).
     cursor_admin_key: str = ""
     # Token for an org owner or billing manager; reads the org's billing usage report.
@@ -60,6 +67,11 @@ class Settings(BaseSettings):
     # SDK, e.g. "https://phoenix.internal/projects/default/traces/{trace_id}". Langfuse imports link
     # to Langfuse on their own.
     trace_url_template: str = ""
+    # Which trace scores mean a run succeeded, for cost per successful task, e.g. "resolved, answer_relevance>=0.7".
+    # Empty = every yes/no score must be yes.
+    success_scores: str = ""
+    # Alert on any agent run that is still going and has cost this much, whatever is normal for it. 0 = off.
+    runaway_run_usd: float = 50.0
 
 
 @lru_cache

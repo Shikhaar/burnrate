@@ -1,7 +1,7 @@
 "use client";
 
 import clsx from "clsx";
-import { Activity, BellRing, Plus, Trash2, Wallet, X } from "lucide-react";
+import { Activity, BellRing, Plus, Repeat2, Trash2, Wallet, X } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { BudgetStatusBadge, budgetColor, SeverityBadge } from "@/components/severity";
 import { Button, Card, CardBody, CardHeader, DataState, EmptyState, PageHeader, Skeleton, TableSkeleton } from "@/components/ui";
@@ -127,7 +127,7 @@ function AlertHistory({ onEvaluated, canEdit }: { onEvaluated: () => void; canEd
     <Card className="mt-6">
       <CardHeader
         title="Alert history"
-        description="Budget and anomaly alerts from the last 30 days"
+        description="Budgets, spend spikes and runaway agent runs from the last 30 days"
         actions={
           <>
             {msg ? <span className="text-xs text-muted">{msg}</span> : null}
@@ -144,14 +144,20 @@ function AlertHistory({ onEvaluated, canEdit }: { onEvaluated: () => void; canEd
           query={q}
           loading={<TableSkeleton rows={4} cols={4} />}
           isEmpty={(d) => d.items.length === 0}
-          empty={<EmptyState icon={<BellRing className="size-5" aria-hidden />} title="No alerts fired" description="Alerts fire when a budget crosses its threshold or an anomaly is detected." />}
+          empty={<EmptyState icon={<BellRing className="size-5" aria-hidden />} title="No alerts fired" description="Alerts fire when a budget crosses its threshold, spend spikes, or an agent run costs far more than usual while it is still going." />}
         >
           {(d) => (
             <ul className="divide-y divide-border">
               {d.items.map((a) => (
                 <li key={a.id} className="flex items-start gap-3 py-2.5 first:pt-0 last:pb-0">
                   <span className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-lg bg-surface-2 text-fg-2">
-                    {a.kind === "budget" ? <Wallet className="size-3.5" aria-hidden /> : <Activity className="size-3.5" aria-hidden />}
+                    {a.kind === "budget" ? (
+                      <Wallet className="size-3.5" aria-hidden />
+                    ) : a.kind === "runaway" ? (
+                      <Repeat2 className="size-3.5" aria-hidden />
+                    ) : (
+                      <Activity className="size-3.5" aria-hidden />
+                    )}
                   </span>
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
