@@ -94,7 +94,7 @@ function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
   );
 }
 
-/** What the numbers are, when they aren't simply spend. The demo names real companies, so it says it is made up. */
+/** What the amounts are, when they aren't simply spend (see useSpendWords). The demo names real companies, so it says it is made up. */
 function DataNote() {
   const { data } = useMeta();
   if (data?.local) {

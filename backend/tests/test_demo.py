@@ -2,6 +2,7 @@
 
 import json
 import socket
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +11,10 @@ from fastapi.testclient import TestClient
 import burnrate.main as main
 from burnrate import cli, demo
 from burnrate.config import get_settings
+from burnrate.models import Budget
+from burnrate.schemas import EventIn
+from burnrate.services import alerts, anomalies
+from burnrate.services.ingest import ingest_events
 
 
 @pytest.fixture
@@ -50,11 +55,42 @@ def test_demo_ignores_real_settings(monkeypatch, tmp_path):
 def test_demo_never_opens_the_real_database(monkeypatch):
     monkeypatch.setattr(cli, "init_db", lambda: pytest.fail("the demo touched the configured database"))
     seen = []
-    monkeypatch.setattr(demo, "run", lambda port, browser, days: seen.append((port, browser, days)) or 0)
+    monkeypatch.setattr(demo, "run", lambda port, browser, days=None, plan=None: seen.append(
+        (port, browser, days, plan)) or 0)
     assert cli.main(["demo", "--port", "9001", "--no-browser"]) == 0
-    assert cli.main(["local", "--days", "7"]) == 0
+    assert cli.main(["local", "--days", "7", "--plan-price", "25"]) == 0
     assert cli.main([]) == 0  # `burnrate` alone shows your own usage
-    assert seen == [(9001, False, None), (8000, True, 7), (8000, True, 90)]
+    assert seen == [(9001, False, None, None), (8000, True, 7, 25.0), (8000, True, 90, None)]
+
+
+@pytest.mark.parametrize("price", ["0", "-5", "nan", "free"])
+def test_plan_price_must_be_a_real_price(price, capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["local", f"--plan-price={price}"])
+    assert "--plan-price" in capsys.readouterr().err
+
+
+@pytest.fixture
+def local_view(monkeypatch):
+    monkeypatch.setattr(get_settings(), "local_view", True)
+    monkeypatch.setattr(get_settings(), "plan_price_usd", 25.0)
+
+
+def test_usage_on_a_plan_is_not_called_spend(client, session, local_view):
+    """Nobody on a plan spent these amounts, so no label, alert or anomaly may say they did."""
+    days = [EventIn(provider="anthropic", model="claude-opus-5-6", project="shop", output_tokens=n,
+                    timestamp=datetime.now(UTC) - timedelta(days=ago))
+            for ago, n in [(0, 5_000_000), *((d, 500_000) for d in range(1, 15))]]
+    ingest_events(session, days)
+    session.add(Budget(name="All", monthly_limit_usd=1.0))
+    session.commit()
+    meta = client.get("/api/meta", headers={"host": "localhost"}).json()
+    assert meta["local"] is True and meta["plan_price_usd"] == 25
+    texts = [a["message"] for a in anomalies.detect(session, 7)]
+    assert texts and all("at API prices" in t for t in texts)
+    texts += [f"{a.title} {a.detail}" for a in alerts._candidates(session)]
+    assert any("Usage spike" in t for t in texts) and any("Budget exceeded" in t for t in texts)
+    assert not [t for t in texts if "spen" in t.lower()]
 
 
 @pytest.mark.parametrize("found, local", [

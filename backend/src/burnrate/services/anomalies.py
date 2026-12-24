@@ -13,6 +13,7 @@ from datetime import date, timedelta
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from burnrate.config import get_settings
 from burnrate.models import UsageEvent
 from burnrate.services.analytics import COST, DIMENSIONS, UNATTRIBUTED, Window, _as_date, _base, _in
 
@@ -34,6 +35,7 @@ def _severity(z: float, change_pct: float) -> str:
 def detect(session: Session, days: int = 30, dimensions: tuple[str, ...] = WATCHED) -> list[dict]:
     w = Window.last(days)
     full = Window(w.start - timedelta(days=BASELINE_DAYS), w.end)
+    local = get_settings().local_view  # may be covered by a plan, so it isn't called spend
     found: list[dict] = []
 
     for dim in dimensions:
@@ -55,6 +57,7 @@ def detect(session: Session, days: int = 30, dimensions: tuple[str, ...] = WATCH
                 z = (value - med) / spread
                 change = (value - med) / med * 100 if med > 0 else 0.0
                 if z >= MIN_Z and change >= MIN_CHANGE_PCT and value - med >= MIN_DELTA_USD:
+                    amount = f"used ${value:,.2f} at API prices" if local else f"spent ${value:,.2f}"
                     found.append(
                         {
                             "id": f"{dim}:{key}:{d.isoformat()}",
@@ -66,7 +69,7 @@ def detect(session: Session, days: int = 30, dimensions: tuple[str, ...] = WATCH
                             "z_score": round(z, 1),
                             "change_pct": round(change, 1),
                             "severity": _severity(z, change),
-                            "message": f"{dim.capitalize()} '{key}' spent ${value:,.2f} on {d.isoformat()}, "
+                            "message": f"{dim.capitalize()} '{key}' {amount} on {d.isoformat()}, "
                             f"{change:+.0f}% vs its {BASELINE_DAYS}-day median of ${med:,.2f}.",
                             "related": [],
                         }

@@ -12,7 +12,7 @@ Auth: once any user exists, `/api/*` needs the `burnrate_session` cookie (send w
 | GET | `/api/auth/me` | `{auth_required, user:{id,email,name,role,teams}|null}` (never `401`) |
 | GET | `/api/auth/invite?token=` | `{email,name}`, or `404` if the link expired or was used |
 | POST | `/api/auth/invite` | body `{token, password}` → sets the password, signs in (cookie), `{user}` |
-| GET | `/api/meta` | `{providers[], models[], projects[], features[], teams[], environments[], demo, local}` — `demo` is true when the example dataset is loaded, `local` when opened with `burnrate local` |
+| GET | `/api/meta` | `{providers[], models[], projects[], features[], teams[], environments[], demo, local, plan_price_usd}` — `demo` is true when the example dataset is loaded, `local` when opened with `burnrate local`. `plan_price_usd` is the monthly plan price given to it, or null |
 | GET | `/api/overview?days=30` | `{period:{start,end}, total_cost_usd, total_tokens, request_count, prev_period_cost_usd, month_to_date_cost_usd, projected_month_cost_usd, unpriced:[{provider,model,requests}], by_provider:[{key,cost_usd,tokens,requests}], daily:[{date,cost_usd,tokens,requests}]}` |
 | GET | `/api/breakdown?dimension=model&days=30&limit=10` | `{dimension, items:[{key,cost_usd,tokens,requests,share,change_pct}]}` — `share` 0..1, `change_pct` vs previous equal window (null if no prior data) |
 | GET | `/api/timeseries?group_by=provider&days=30` | `{group_by, series_keys:[...], points:[{date, values:{<key>: cost_usd}}]}` |

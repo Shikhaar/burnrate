@@ -269,4 +269,5 @@ def meta(session: Session) -> dict:
         # The demo names real companies, so the dashboard says its numbers are made up.
         "demo": is_demo(session),
         "local": get_settings().local_view,
+        "plan_price_usd": get_settings().plan_price_usd,
     }

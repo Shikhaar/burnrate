@@ -23,6 +23,8 @@ def main(argv: list[str] | None = None) -> int:
     lo = sub.add_parser("local", help="Open the dashboard on this computer's own Claude Code and Codex usage, or on "
                                       "example data if there is none")
     lo.add_argument("--days", type=int, default=90, help="How far back to read (default: 90)")
+    lo.add_argument("--plan-price", type=_price, metavar="USD",
+                    help="What your plan costs a month, e.g. 25, to show next to the API prices")
     d = sub.add_parser("demo", help="Try Burnrate on made-up data: opens the dashboard, touches nothing else")
     for x in (lo, d):
         x.add_argument("--port", type=int, default=8000, help="Default: 8000, or any free port if it's taken")
@@ -109,7 +111,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd in ("local", "demo"):  # these have their own database
         from burnrate import demo
 
-        return demo.run(args.port, not args.no_browser, args.days if args.cmd == "local" else None)
+        if args.cmd == "demo":
+            return demo.run(args.port, not args.no_browser)
+        return demo.run(args.port, not args.no_browser, args.days, args.plan_price)
     init_db()
     with SessionLocal() as session:
         sync_registry(session)
@@ -259,6 +263,13 @@ def main(argv: list[str] | None = None) -> int:
                         print("google: no charges found. BURNRATE_GOOGLE_BILLING_SERVICES must list service names "
                               "exactly as your bill shows them.", file=sys.stderr)
     return 0
+
+
+def _price(text: str) -> float:
+    value = float(text.removeprefix("$"))
+    if not 0 < value < 1e6:
+        raise argparse.ArgumentTypeError("must be more than 0")
+    return value
 
 
 def _check_prices(session) -> int:

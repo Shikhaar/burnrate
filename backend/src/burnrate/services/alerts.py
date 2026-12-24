@@ -17,6 +17,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from burnrate.config import get_settings
 from burnrate.db import insert_ignoring_conflicts
 from burnrate.metrics import ALERTS_FIRED, WEBHOOK_DELIVERIES
 from burnrate.models import Alert
@@ -40,10 +41,12 @@ EMOJI = {"high": ":rotating_light:", "medium": ":warning:", "low": ":information
 def _candidates(session: Session) -> list[Alert]:
     month = today().strftime("%Y-%m")
     out: list[Alert] = []
+    # Usage read from this computer's own logs may be covered by a plan, so it isn't called spend.
+    spend, spent = ("usage", "used, at API prices") if get_settings().local_view else ("spend", "spent")
     for b in budgets.list_budgets(session):
         if b["status"] == "ok":
             continue
-        scope = f"{b['scope_dimension']}={b['scope_value']}" if b["scope_dimension"] else "all spend"
+        scope = f"{b['scope_dimension']}={b['scope_value']}" if b["scope_dimension"] else f"all {spend}"
         if b["status"] == "exceeded":
             title = f"Budget exceeded: {b['name']}"
             severity = "high"
@@ -55,14 +58,14 @@ def _candidates(session: Session) -> list[Alert]:
             kind="budget",
             severity=severity,
             title=title,
-            detail=f"{scope}: ${b['spent_usd']:,.2f} of ${b['monthly_limit_usd']:,.2f} spent "
+            detail=f"{scope}: ${b['spent_usd']:,.2f} of ${b['monthly_limit_usd']:,.2f} {spent} "
                    f"({b['utilization']:.0%}); projected ${b['projected_usd']:,.2f} by month end.",
         ))
     for a in anomalies.detect(session, days=ANOMALY_LOOKBACK_DAYS):
         if a["severity"] in NOTIFY_ANOMALY_SEVERITIES:
             related = f" Related: {', '.join(a['related'])}." if a["related"] else ""
             out.append(Alert(dedupe_key=f"anomaly:{a['id']}", kind="anomaly", severity=a["severity"],
-                             title=f"Spend spike: {a['dimension']} {a['key']}",
+                             title=f"{spend.capitalize()} spike: {a['dimension']} {a['key']}",
                              detail=(a["message"] + related)[:1000]))
     for r in runaways.detect(session):
         out.append(Alert(dedupe_key=f"runaway:{r['trace_id']}", kind="runaway", severity=r["severity"],

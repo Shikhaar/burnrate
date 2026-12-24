@@ -99,7 +99,7 @@ make install && make local
 
 This reads the logs those tools already keep on your computer (90 days back, or `burnrate local --days 30`) and opens the dashboard on them: cost per project, model, session and day. If there are none, it shows the example data instead.
 
-- **Costs are API prices.** On a subscription you pay your plan's price, not this. Fast mode costs more than the standard price shown, and Burnrate tells you if you used it.
+- **Amounts are API prices, not what you paid.** On a plan you pay the plan's price. Add it to see both, for example `make local PLAN=25` or `burnrate local --plan-price 25`. Fast mode costs more than the standard price shown, and Burnrate tells you if you used it.
 - **Private.** The logs contain your conversations, but Burnrate takes only token counts, models, times, session ids and the names of project folders. It has its own temporary database, answers only on your computer, sends nothing anywhere and never changes the logs.
 - **Counted once.** Claude Code writes a reply to its logs several times, and copies old replies into resumed sessions. Each is counted once.
 
@@ -352,7 +352,7 @@ docs/            architecture, event schema, API contract, deployment, demo scri
 
 Burnrate is a complete, tested reference implementation, not yet a hosted service:
 
-- **Verified:** 259 backend tests and SDK tests in both languages. The LangChain handler was also checked against `langchain-core` 1.7, and the AI SDK middleware against `ai` 5 and 6. CI runs ingestion against real Postgres, boots the whole Docker stack end to end, builds the Python package, and runs the demo and the local view from it.
+- **Verified:** 264 backend tests and SDK tests in both languages. The LangChain handler was also checked against `langchain-core` 1.7, and the AI SDK middleware against `ai` 5 and 6. CI runs ingestion against real Postgres, boots the whole Docker stack end to end, builds the Python package, and runs the demo and the local view from it.
 - **Not yet built:** multi-tenant organizations, SSO, sending email (invite and reset links are copied and sent by the admin), storing prompts and responses (by design: traces link to Langfuse, Phoenix or your own tool for those), and a built-in scheduler for billing sync (use cron; see [deploy.md](docs/deploy.md)).
 - **Check before relying on numbers:** model prices in [`pricing.yaml`](backend/src/burnrate/data/pricing.yaml) were last checked against OpenAI, Anthropic and Google's published prices on 2026-12-24 (Mistral's output prices on 2026-11-13). `burnrate check-prices` compares them with the community-kept [genai-prices](https://github.com/pydantic/genai-prices) list; long-prompt surcharges and fast mode are not modelled (see the file's header). Anthropic's one-hour cache writes are priced from local Claude Code logs and `POST /v1/events`; the SDKs, OpenTelemetry and the other imports don't pass that detail on yet, so there they count at the five-minute price. The OpenAI, Anthropic and Google billing connectors, the Cursor, GitHub Copilot, OpenRouter, LiteLLM and Langfuse imports, the Codex and Gemini CLI receivers, and the Slack and Jira alert integrations, are tested against stand-ins built from each API's docs, not yet against the live services. Reading local logs was checked on real Claude Code logs; for Codex, only on made-up logs written from its source code. The billing check has only been tried on made-up bills, never on a real one.
 

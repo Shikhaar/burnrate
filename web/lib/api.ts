@@ -26,6 +26,8 @@ export interface Meta {
   demo?: boolean;
   /** Opened with `burnrate local`: this person's own coding-tool usage, priced as if paid per token. */
   local?: boolean;
+  /** What they said their plan costs a month (`burnrate local --plan-price`). */
+  plan_price_usd?: number | null;
 }
 
 export interface Period {
@@ -610,6 +612,15 @@ export const paths = {
 };
 
 export const useMeta = () => useApi<Meta>(paths.meta());
+/**
+ * What to call the dollar amounts. Usage read from this computer's own logs may be covered by a plan, so there they
+ * are what it would cost at API prices, not money spent.
+ */
+export function useSpendWords() {
+  return useMeta().data?.local
+    ? { total: "Value at API prices", column: "API value", noun: "usage", Noun: "Usage", limits: "limits at API prices" }
+    : { total: "Total spend", column: "Spend", noun: "spend", Noun: "Spend", limits: "spend limits" };
+}
 export const useOverview = (days: number) => useApi<Overview>(paths.overview(days));
 export const useBreakdown = (dimension: Dimension, days: number, limit = 10) =>
   useApi<Breakdown>(paths.breakdown(dimension, days, limit));

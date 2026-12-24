@@ -24,12 +24,31 @@ import {
   Td,
   Th,
 } from "@/components/ui";
-import { useAnomalies, useBreakdown, useBudgets, useOverview, useTimeseries, type Dimension } from "@/lib/api";
+import { useAnomalies, useBreakdown, useBudgets, useMeta, useOverview, useSpendWords, useTimeseries, type Dimension } from "@/lib/api";
 import { isOther, providerColor, providerLabel, providerRank } from "@/lib/colors";
 import { changePct, day, monthLabel, numCompact, share, usd, usdCompact } from "@/lib/format";
 import { useDays } from "@/lib/use-days";
 
+/** Says what the amounts are when they come from this computer's own logs, and what was really paid if we were told. */
+function PlanNote() {
+  const { data } = useMeta();
+  if (!data?.local) return null;
+  return (
+    <p className="-mt-3 mb-5 text-sm text-fg-2">
+      {data.plan_price_usd ? (
+        <>
+          You pay <span className="tnum font-semibold text-fg">{usd(data.plan_price_usd)} a month</span> for your plan. The
+          amounts below are what this usage would cost through the API.
+        </>
+      ) : (
+        "The amounts below are what this usage would cost through the API. On a plan, you pay your plan's price instead."
+      )}
+    </p>
+  );
+}
+
 export default function OverviewPage() {
+  const words = useSpendWords();
   const [days] = useDays();
   const overview = useOverview(days);
   const o = overview.data;
@@ -40,8 +59,9 @@ export default function OverviewPage() {
     <>
       <PageHeader
         title="Overview"
-        description={o ? `${day(o.period.start)} – ${day(o.period.end)} · last ${days} days` : `Last ${days} days of AI spend across every provider`}
+        description={o ? `${day(o.period.start)} – ${day(o.period.end)} · last ${days} days` : `Last ${days} days of AI ${words.noun} across every provider`}
       />
+      <PlanNote />
 
       {o?.unpriced?.length ? <UnpricedNotice items={o.unpriced} /> : null}
 
@@ -52,7 +72,7 @@ export default function OverviewPage() {
       ) : (
         <div className="mb-6 grid grid-cols-2 gap-3 xl:grid-cols-4">
           <KpiTile
-            label="Total spend"
+            label={words.total}
             icon={<Coins className="size-4" aria-hidden />}
             loading={!o}
             value={usdCompact(o?.total_cost_usd)}
@@ -107,16 +127,17 @@ export default function OverviewPage() {
 }
 
 function SpendByProviderChart({ days }: { days: number }) {
+  const words = useSpendWords();
   const ts = useTimeseries("provider", days);
   return (
     <Card className="xl:col-span-2">
-      <CardHeader title="Daily spend by provider" description="Stacked USD cost per day" />
+      <CardHeader title={`Daily ${words.noun} by provider`} description="Stacked USD cost per day" />
       <CardBody>
         <DataState
           query={ts}
           loading={<ChartSkeleton height={300} />}
           isEmpty={(d) => d.points.length === 0}
-          empty={<EmptyState title="No spend recorded" description="Send events to /v1/events to see daily spend here." />}
+          empty={<EmptyState title={`No ${words.noun} recorded`} description={`Send events to /v1/events to see daily ${words.noun} here.`} />}
         >
           {(d) => <TimeseriesArea data={d} height={280} />}
         </DataState>
@@ -126,6 +147,7 @@ function SpendByProviderChart({ days }: { days: number }) {
 }
 
 function TopTable({ dimension, title, days }: { dimension: Dimension; title: string; days: number }) {
+  const words = useSpendWords();
   const q = useBreakdown(dimension, days, 6);
   return (
     <Card>
@@ -144,7 +166,7 @@ function TopTable({ dimension, title, days }: { dimension: Dimension; title: str
               <thead>
                 <tr>
                   <Th>{dimension === "model" ? "Model" : "Project"}</Th>
-                  <Th align="right">Spend</Th>
+                  <Th align="right">{words.column}</Th>
                   <Th className="hidden w-32 sm:table-cell">Share</Th>
                   <Th align="right">Change</Th>
                 </tr>
@@ -175,6 +197,7 @@ function TopTable({ dimension, title, days }: { dimension: Dimension; title: str
 }
 
 function CodingAgents({ days }: { days: number }) {
+  const words = useSpendWords();
   const q = useBreakdown("user", days, 50);
   const users = (q.data?.items ?? []).filter((u) => u.key !== "(unattributed)");
   const total = users.reduce((s, u) => s + u.cost_usd, 0);
@@ -183,7 +206,7 @@ function CodingAgents({ days }: { days: number }) {
     <Card>
       <CardHeader
         title="Coding agents"
-        description={q.data ? `${usd(total)} across ${people} engineer${people === 1 ? "" : "s"}` : "Spend by engineer"}
+        description={q.data ? `${usd(total)} across ${people} engineer${people === 1 ? "" : "s"}` : `${words.Noun} by engineer`}
         actions={
           <Link href={`/explore?dim=user${days !== 30 ? `&days=${days}` : ""}`} className="flex items-center gap-1 text-xs text-muted hover:text-fg">
             Explore <ArrowRight className="size-3" aria-hidden />
@@ -219,12 +242,13 @@ function CodingAgents({ days }: { days: number }) {
 }
 
 function LatestAnomalies({ days }: { days: number }) {
+  const words = useSpendWords();
   const q = useAnomalies(days);
   return (
     <Card>
       <CardHeader
         title="Latest anomalies"
-        description="Unusual daily spend vs. trailing baseline"
+        description={`Unusual daily ${words.noun} vs. trailing baseline`}
         actions={
           <Link href={`/forecast${days !== 30 ? `?days=${days}` : ""}`} className="flex items-center gap-1 text-xs text-muted hover:text-fg">
             View all <ArrowRight className="size-3" aria-hidden />
@@ -324,6 +348,7 @@ function BudgetSummary() {
 }
 
 function ProviderSplit({ overview, days }: { overview: ReturnType<typeof useOverview>; days: number }) {
+  const words = useSpendWords();
   const o = overview.data;
   const items = useMemo(
     () =>
@@ -335,13 +360,13 @@ function ProviderSplit({ overview, days }: { overview: ReturnType<typeof useOver
   const total = items.reduce((s, i) => s + i.value, 0);
   return (
     <Card>
-      <CardHeader title="Spend by provider" description={`Share of ${days}-day spend`} />
+      <CardHeader title={`${words.Noun} by provider`} description={`Share of ${days}-day ${words.noun}`} />
       <CardBody>
         <DataState
           query={overview}
           loading={<Skeleton className="mx-auto size-44 rounded-full" />}
           isEmpty={(d) => d.by_provider.length === 0}
-          empty={<EmptyState title="No provider spend" description="No events in this window yet." />}
+          empty={<EmptyState title={`No provider ${words.noun}`} description="No events in this window yet." />}
         >
           {() => (
             <div className="flex flex-col gap-5 sm:flex-row sm:items-center xl:flex-col xl:items-stretch">

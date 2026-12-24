@@ -21,7 +21,7 @@ import {
   Td,
   Th,
 } from "@/components/ui";
-import { ApiError, DIMENSIONS, downloadFocus, useBreakdown, useTimeseries, type Dimension } from "@/lib/api";
+import { ApiError, DIMENSIONS, downloadFocus, useBreakdown, useSpendWords, useTimeseries, type Dimension } from "@/lib/api";
 import { isOther, seriesColors, seriesLabel } from "@/lib/colors";
 import { num, numCompact, share, titleCase, usd } from "@/lib/format";
 import { useDays, useQueryState } from "@/lib/use-days";
@@ -62,6 +62,7 @@ function ExportButton({ days }: { days: number }) {
 }
 
 export default function ExplorePage() {
+  const words = useSpendWords();
   const [days] = useDays();
   const [dimRaw, setDim] = useQueryState("dim", "provider");
   const dim: Dimension = (DIMENSIONS as readonly string[]).includes(dimRaw) ? (dimRaw as Dimension) : "provider";
@@ -74,7 +75,7 @@ export default function ExplorePage() {
 
   return (
     <>
-      <PageHeader title="Explore" description={`Slice the last ${days} days of spend by any attribution dimension.`} actions={<ExportButton days={days} />} />
+      <PageHeader title="Explore" description={`Slice the last ${days} days of ${words.noun} by any attribution dimension.`} actions={<ExportButton days={days} />} />
 
       <div className="mb-4">
         <Segmented
@@ -87,7 +88,7 @@ export default function ExplorePage() {
 
       <div className="mb-4 grid grid-cols-1 gap-4 xl:grid-cols-5">
         <Card className="xl:col-span-2">
-          <CardHeader title={`Spend by ${DIM_LABEL[dim].toLowerCase()}`} description="Ranked by total cost" />
+          <CardHeader title={`${words.Noun} by ${DIM_LABEL[dim].toLowerCase()}`} description="Ranked by total cost" />
           <CardBody>
             <DataState
               query={breakdown}
@@ -100,7 +101,7 @@ export default function ExplorePage() {
           </CardBody>
         </Card>
         <Card className="xl:col-span-3">
-          <CardHeader title={`Daily spend by ${DIM_LABEL[dim].toLowerCase()}`} description="Top series; click the legend to toggle" />
+          <CardHeader title={`Daily ${words.noun} by ${DIM_LABEL[dim].toLowerCase()}`} description="Top series; click the legend to toggle" />
           <CardBody>
             <DataState
               query={ts}
@@ -128,7 +129,7 @@ export default function ExplorePage() {
                     <tr>
                       <Th className="w-8">#</Th>
                       <Th>{DIM_LABEL[dim]}</Th>
-                      <Th align="right">Spend</Th>
+                      <Th align="right">{words.column}</Th>
                       <Th className="hidden w-40 md:table-cell">Share</Th>
                       <Th align="right">Change</Th>
                       <Th align="right">Tokens</Th>
