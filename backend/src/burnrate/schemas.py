@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -29,6 +29,8 @@ class EventIn(BaseModel):
     input_tokens: int = Field(0, ge=0, le=MAX_TOKENS)
     cached_input_tokens: int = Field(0, ge=0, le=MAX_TOKENS)
     cache_write_tokens: int = Field(0, ge=0, le=MAX_TOKENS)
+    cache_write_1h_tokens: int = Field(0, ge=0, le=MAX_TOKENS, description="The part of cache_write_tokens written "
+                                                                           "to a one-hour cache.")
     output_tokens: int = Field(0, ge=0, le=MAX_TOKENS)
     reasoning_tokens: int = Field(0, ge=0, le=MAX_TOKENS)
 
@@ -56,6 +58,13 @@ class EventIn(BaseModel):
         return v.replace(tzinfo=UTC) if v.tzinfo is None else v.astimezone(UTC)
 
 
+    @model_validator(mode="after")
+    def _long_writes_are_part_of_writes(self):
+        if self.cache_write_1h_tokens > self.cache_write_tokens:
+            raise ValueError("cache_write_1h_tokens is part of cache_write_tokens, so it can't be larger")
+        return self
+
+
 class EventBatchIn(BaseModel):
     events: list[EventIn]
 
@@ -78,6 +87,11 @@ class BudgetIn(BaseModel):
     scope_value: str | None = Field(None, max_length=120)
     monthly_limit_usd: float = Field(..., gt=0)
     alert_threshold: float = Field(0.8, gt=0, le=1)
+
+
+class SavingsActionIn(BaseModel):
+    insight_id: str = Field(..., min_length=1, max_length=500)
+    applied_on: date | None = Field(None, description="The day it went live (UTC). Default: today.")
 
 
 class ScoreIn(BaseModel):

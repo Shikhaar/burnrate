@@ -242,3 +242,114 @@ def test_reconciliation_skips_tools_billed_at_source(session, monkeypatch):
                             EventIn(provider="openai", model="gpt-4o", input_tokens=1000)], source="cursor")
     providers = {i["provider"] for i in reconcile(session, 7)["items"]}
     assert providers == {"openai"}
+
+
+class OpenRouter:
+    """A stand-in for OpenRouter's API: two keys in two workspaces, and an account total that can hold more."""
+
+    def __init__(self):
+        self.keys = [{"hash": "a" * 64, "name": "shop", "in": "w1"},
+                     {"hash": "b" * 64, "name": "support bot", "in": "w2"}]
+        self.workspaces = True  # False: a key that may not list them
+        self.rows = []  # (key hash or None for a key that no longer exists, row)
+
+    def add(self, key, day, model, usage, prompt=1000, cached=400, out=50, byok=0.0, requests=3):
+        self.rows.append((key and key * 64, {
+            "date": f"{day} 00:00:00", "model": model, "model_permaslug": f"{model}-20260101",
+            "endpoint_id": f"ep-{model}", "provider_name": "Anthropic", "usage": usage, "byok_usage_inference": byok,
+            "requests": requests, "prompt_tokens": prompt, "completion_tokens": out, "reasoning_tokens": 20,
+            "cached_tokens": cached}))
+
+    def __call__(self, req: httpx.Request) -> httpx.Response:
+        assert req.headers["authorization"] == "Bearer sk-or-test" and req.method == "GET"
+        offset = int(req.url.params.get("offset", 0))
+        if req.url.path == "/api/v1/workspaces":
+            page = [{"id": w} for w in ("w1", "w2")][offset:offset + 1]
+            return httpx.Response(200, json={"data": page}) if self.workspaces else httpx.Response(403)
+        if req.url.path == "/api/v1/keys":
+            assert req.url.params["include_disabled"] == req.url.params["include_expired"] == "true"
+            workspace = req.url.params.get("workspace_id", "w1")  # the default one, unless told otherwise
+            page = [k for k in self.keys if k["in"] == workspace][offset:offset + 1]
+            return httpx.Response(200, json={"data": page})
+        assert req.url.path == "/api/v1/activity"
+        wanted = req.url.params.get("api_key_hash")
+        return httpx.Response(200, json={"data": [r for k, r in self.rows if wanted in (None, k)]})
+
+
+@pytest.fixture
+def openrouter(monkeypatch):
+    monkeypatch.setattr(get_settings(), "openrouter_key", "sk-or-test")
+    return OpenRouter()
+
+
+def _openrouter_sync(session, server, today=date(2026, 12, 3)):
+    from burnrate.connectors import openrouter as module
+    from burnrate.connectors import sync_usage
+
+    real = module.fetch_openrouter_events
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr("burnrate.connectors.fetch_openrouter_events", lambda *a, **kw: real(*a, today=today, **kw))
+        return sync_usage(session, "openrouter", date(2026, 12, 1), httpx.Client(transport=httpx.MockTransport(server)))
+
+
+def _openrouter_spend(session):
+    from burnrate.models import EventCost, UsageEvent
+
+    out = {}
+    for e, c in session.query(UsageEvent, EventCost).join(EventCost, EventCost.event_id == UsageEvent.id):
+        k = (e.day.day, e.project, e.model)
+        out[k] = round(out.get(k, 0) + c.total_cost_usd, 6)
+    return out
+
+
+def test_openrouter_splits_spend_by_key_and_keeps_the_rest(session, openrouter):
+    from burnrate.models import EventCost, UsageEvent
+    from burnrate.services.reconciliation import reconcile
+
+    openrouter.add("a", "2026-12-01", "anthropic/claude-opus-5.6", 1.5)
+    openrouter.add("b", "2026-12-01", "anthropic/claude-opus-5.6", 0.5, cached=5000)  # more cached than prompt
+    openrouter.add("b", "2026-12-02", "openai/gpt-6-sol", 0.01, byok=0.2, out=3_000_000_000)
+    openrouter.add(None, "2026-12-01", "anthropic/claude-opus-5.6", 0.25, prompt=70, cached=0, out=7, requests=1)
+    openrouter.add("a", "2026-11-30", "openai/gpt-6-sol", 9)  # before the start
+    openrouter.add("a", "2026-12-03", "openai/gpt-6-sol", 9)  # today isn't finished
+
+    assert _openrouter_sync(session, openrouter).rejected == 0
+    expected = {(1, "shop", "anthropic/claude-opus-5.6"): 1.5, (1, "support bot", "anthropic/claude-opus-5.6"): 0.5,
+                (1, "openrouter", "anthropic/claude-opus-5.6"): 0.25, (2, "support bot", "openai/gpt-6-sol"): 0.21}
+    assert _openrouter_spend(session) == expected
+
+    shop = session.query(UsageEvent).filter_by(project="shop").one()
+    assert (shop.input_tokens, shop.cached_input_tokens) == (600, 400)
+    assert (shop.output_tokens, shop.reasoning_tokens) == (50, 20)
+    assert shop.attributes["requests"] == 3 and shop.provider == "openrouter"
+    assert session.get(EventCost, shop.id).method == "provider_reported"
+    rest = session.query(UsageEvent).filter_by(project="openrouter").one()
+    assert (rest.input_tokens, rest.output_tokens, rest.attributes["requests"]) == (70, 7, 1)
+    big = session.query(UsageEvent).filter_by(model="openai/gpt-6-sol").all()
+    assert len(big) == 2 and sum(e.output_tokens for e in big) == 3_000_000_000  # more than one row can hold
+    assert "openrouter" not in {p["provider"] for p in reconcile(session, 60)["items"]}
+
+
+def test_openrouter_deleted_key_is_not_counted_twice(session, openrouter):
+    openrouter.add("a", "2026-12-01", "openai/gpt-6-sol", 1.0)
+    openrouter.add("b", "2026-12-01", "openai/gpt-6-sol", 2.0)
+    _openrouter_sync(session, openrouter, today=date(2026, 12, 2))
+    before = _openrouter_spend(session)
+    openrouter.keys.pop()  # its spend is now only in the account's total
+    openrouter.add(None, "2026-12-02", "openai/gpt-6-sol", 0.5)
+    assert _openrouter_sync(session, openrouter).duplicates == 1
+    assert _openrouter_spend(session) == {**before, (2, "openrouter", "openai/gpt-6-sol"): 0.5}
+
+
+def test_openrouter_works_with_a_key_that_cannot_list_workspaces(session, openrouter):
+    openrouter.workspaces = False
+    openrouter.add("a", "2026-12-01", "openai/gpt-6-sol", 1.0)
+    openrouter.add("b", "2026-12-01", "openai/gpt-6-sol", 2.0)  # in a workspace this key can't name
+    _openrouter_sync(session, openrouter)
+    assert _openrouter_spend(session) == {(1, "shop", "openai/gpt-6-sol"): 1.0,
+                                          (1, "openrouter", "openai/gpt-6-sol"): 2.0}
+
+
+def test_openrouter_explains_the_wrong_kind_of_key(session, openrouter):
+    with pytest.raises(SystemExit, match="management key"):
+        _openrouter_sync(session, lambda req: httpx.Response(403, json={"error": {"message": "no"}}))

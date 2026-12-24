@@ -4,7 +4,9 @@
  */
 import useSWR, { type SWRConfiguration } from "swr";
 
+/** Empty when the API serves the dashboard itself (NEXT_PUBLIC_API_URL=/), so requests stay on the same address. */
 export const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/+$/, "");
+export const API_NAME = API_URL || "this address";
 
 /* ------------------------------------------------------------------ */
 /* Types                                                               */
@@ -20,6 +22,10 @@ export interface Meta {
   features: string[];
   teams: string[];
   environments: string[];
+  /** The demo dataset is loaded, so the numbers are made up. */
+  demo?: boolean;
+  /** Opened with `burnrate local`: this person's own coding-tool usage, priced as if paid per token. */
+  local?: boolean;
 }
 
 export interface Period {
@@ -248,7 +254,38 @@ export interface Forecast {
   projected_usd: number;
   low_usd: number;
   high_usd: number;
+  /** Part of the projection that comes from announced price changes later this month. */
+  price_changes_usd: number;
   daily: ForecastDay[];
+}
+
+/** USD per 1M tokens. Cache rates that aren't listed are charged as normal input. */
+export interface ModelRates {
+  input_per_mtok: number;
+  cached_input_per_mtok: number | null;
+  cache_write_per_mtok: number | null;
+  output_per_mtok: number;
+}
+
+export interface PriceChange {
+  provider: string;
+  model: string;
+  effective_from: string;
+  days_until: number;
+  current_monthly_usd: number;
+  new_monthly_usd: number;
+  delta_monthly_usd: number;
+  change_pct: number | null;
+  current_price: ModelRates;
+  new_price: ModelRates;
+  workloads: { scope: string; delta_monthly_usd: number }[];
+}
+
+export interface PriceChangesResponse {
+  usage_period: Period;
+  horizon_days: number;
+  total_delta_monthly_usd: number;
+  items: PriceChange[];
 }
 
 export type ReconciliationStatus = "ok" | "investigate" | "no_billing_data";
@@ -295,6 +332,29 @@ export interface Reconciliation {
   tolerance_pct: number;
   items: ReconciliationItem[];
   daily: ReconciliationDaily[];
+}
+
+export type FindingStrength = "strong" | "ask" | "check_first";
+
+export interface BillingFinding {
+  id: string;
+  kind: "wrong_rate" | "failed_calls" | "uneven_gap" | "no_calls_logged";
+  strength: FindingStrength;
+  provider: string;
+  model: string;
+  amount_usd: number;
+  explanation: string;
+  rule_out: string;
+}
+
+export interface BillingCheckResult {
+  period: Period;
+  claim_usd: number;
+  ask_usd: number;
+  check_first_usd: number;
+  findings: BillingFinding[];
+  providers: { provider: string; expected_usd: number; billed_usd: number; days_checked: number }[];
+  note: string;
 }
 
 export type BudgetStatus = "ok" | "warning" | "exceeded";
@@ -352,6 +412,42 @@ export interface InsightsResponse {
   items: Insight[];
 }
 
+/** A tip someone acted on: cost per successful call before and after, at the same prices. */
+export interface SavingsResult {
+  id: number;
+  title: string;
+  scope: string;
+  applied_on: string;
+  estimated_monthly_savings_usd: number;
+  status: "measuring" | "confirmed" | "unclear" | "cost_went_up" | "no_baseline" | "no_traffic";
+  /** The 30 days after the change are over, so the result won't move any more. */
+  final: boolean;
+  days_measured: number;
+  days_needed: number;
+  calls_after: number;
+  cost_per_call_before_usd: number | null;
+  cost_per_call_after_usd: number | null;
+  monthly_savings_usd: number | null;
+  /** 95% range */
+  low_usd: number | null;
+  high_usd: number | null;
+  quality: {
+    status: "held" | "dropped" | "unclear" | "not_scored";
+    runs_before: number;
+    runs_after: number;
+    needed_runs: number;
+    success_rate_before: number | null;
+    success_rate_after: number | null;
+  } | null;
+  /** Other changes to the same workload in the same weeks. */
+  overlaps: string[];
+}
+
+export interface SavingsResponse {
+  items: SavingsResult[];
+  confirmed_monthly_savings_usd: number;
+}
+
 export interface PriceEntry {
   provider: string;
   model: string;
@@ -364,7 +460,7 @@ export interface PriceEntry {
 
 export interface Alert {
   id: string | number;
-  kind: "budget" | "anomaly" | "runaway" | string;
+  kind: "budget" | "anomaly" | "runaway" | "price_rise" | string;
   severity: string;
   title: string;
   detail: string;
@@ -440,7 +536,7 @@ async function send(path: string, init?: RequestInit): Promise<Response> {
       },
     });
   } catch {
-    throw new ApiError(`Can't reach the Burnrate API at ${API_URL}`, 0, url);
+    throw new ApiError(`Can't reach the Burnrate API at ${API_NAME}`, 0, url);
   }
   if (res.status === 401 && !path.startsWith("/api/auth/")) redirectToLogin();
   if (!res.ok) {
@@ -504,6 +600,9 @@ export const paths = {
   reconciliation: (days: number) => buildPath("/api/reconciliation", { days }),
   budgets: () => "/api/budgets",
   insights: () => "/api/insights",
+  savings: () => "/api/savings",
+  priceChanges: () => "/api/price-changes",
+  billingCheck: (days: number) => buildPath("/api/reconciliation/findings", { days }),
   pricing: () => "/api/pricing",
   alerts: (days: number) => buildPath("/api/alerts", { days }),
   traces: (q: TracesQuery) => buildPath("/api/traces", { ...q, errors: q.errors ? "true" : undefined }),
@@ -521,6 +620,9 @@ export const useForecast = () => useApi<Forecast>(paths.forecast());
 export const useReconciliation = (days: number) => useApi<Reconciliation>(paths.reconciliation(days));
 export const useBudgets = () => useApi<BudgetsResponse>(paths.budgets());
 export const useInsights = () => useApi<InsightsResponse>(paths.insights());
+export const useSavings = () => useApi<SavingsResponse>(paths.savings());
+export const usePriceChanges = () => useApi<PriceChangesResponse>(paths.priceChanges());
+export const useBillingCheck = (days: number) => useApi<BillingCheckResult>(paths.billingCheck(days));
 export const usePricing = () => useApi<PricingResponse>(paths.pricing());
 
 export const useAlerts = (days: number) => useApi<AlertsResponse>(paths.alerts(days));
@@ -528,13 +630,28 @@ export const useTraces = (q: TracesQuery) => useApi<TracesPage>(paths.traces(q))
 export const useTrace = (id: string | null) => useApi<TraceDetail>(id ? paths.trace(id) : null);
 export const evaluateAlerts = () => request<{ fired: number }>("/api/alerts/evaluate", { method: "POST" });
 
+export const markSavingDone = (insight_id: string, applied_on: string) =>
+  request<SavingsResult>(paths.savings(), { method: "POST", body: JSON.stringify({ insight_id, applied_on }) });
+export const undoSaving = (id: number) => request<void>(`/api/savings/${id}`, { method: "DELETE" });
+
 /** Usage and list cost as a FOCUS CSV, saved by the browser. */
-export async function downloadFocus(days: number): Promise<void> {
-  const res = await send(buildPath("/api/export/focus", { days }), { headers: { Accept: "text/csv" } });
+export const downloadFocus = (days: number) =>
+  download(buildPath("/api/export/focus", { days }), "text/csv", `burnrate-focus-last-${days}-days.csv`);
+
+/** The billing check: a report to read and send, or its daily figures. */
+export const downloadBillingCheck = (days: number, format: "md" | "csv") =>
+  download(
+    buildPath("/api/reconciliation/report", { days, format }),
+    format === "md" ? "text/markdown" : "text/csv",
+    `burnrate-billing-check-last-${days}-days.${format}`,
+  );
+
+async function download(path: string, accept: string, filename: string): Promise<void> {
+  const res = await send(path, { headers: { Accept: accept } });
   const href = URL.createObjectURL(await res.blob());
   const link = document.createElement("a");
   link.href = href;
-  link.download = `burnrate-focus-last-${days}-days.csv`;
+  link.download = filename;
   link.click();
   // Some browsers read the file only after the click handler returns.
   setTimeout(() => URL.revokeObjectURL(href), 10_000);

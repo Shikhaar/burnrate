@@ -4,6 +4,7 @@ import { CheckCircle2, CircleHelp, Receipt, Scale, SearchCheck } from "lucide-re
 import { useMemo, useState } from "react";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { axisProps, gridProps, Legend, TooltipCard } from "@/components/charts";
+import { BillingCheck } from "@/components/billing-check";
 import { KpiTile } from "@/components/kpi";
 import {
   Badge,
@@ -142,6 +143,8 @@ export default function ReconciliationPage() {
           </DataState>
         </CardBody>
       </Card>
+
+      <BillingCheck days={days} />
 
       {d ? <GapDetail data={d} /> : null}
 

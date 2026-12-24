@@ -15,6 +15,7 @@ it is derived into `event_costs` using the versioned price registry, so a pricin
 | `input_tokens` | int | **Uncached** prompt tokens. |
 | `cached_input_tokens` | int | Prompt tokens read from cache. |
 | `cache_write_tokens` | int | Prompt tokens written to cache, for providers that charge for it. |
+| `cache_write_1h_tokens` | int | The part of `cache_write_tokens` written to a one-hour cache, which Anthropic charges more for. |
 | `output_tokens` | int | Completion tokens **including** reasoning tokens. |
 | `reasoning_tokens` | int | Informational subset of `output_tokens`. |
 | `latency_ms`, `status` | | `status` ∈ `success`, `error`, `timeout`, `cancelled`. Failed calls are still priced: providers bill them. |
@@ -27,7 +28,7 @@ it is derived into `event_costs` using the versioned price registry, so a pricin
 |---|---|---|
 | OpenAI (Chat Completions) | `prompt_tokens` includes cached; `prompt_tokens_details.cached_tokens`; `completion_tokens_details.reasoning_tokens` | `input = prompt − cached`, `cached_input = cached`, `output = completion_tokens` |
 | OpenAI (Responses) | `input_tokens`, `input_tokens_details.cached_tokens`, `output_tokens_details.reasoning_tokens` | same as above |
-| Anthropic | `input_tokens` already excludes cache; `cache_read_input_tokens`; `cache_creation_input_tokens` | 1:1 |
+| Anthropic | `input_tokens` already excludes cache; `cache_read_input_tokens`; `cache_creation_input_tokens` | 1:1. One-hour writes are only told apart in local Claude Code logs, or if you send `cache_write_1h_tokens` yourself |
 | Gemini | `prompt_token_count` includes cached; `cached_content_token_count`; `thoughts_token_count` billed as output | `input = prompt − cached`, `output = candidates + thoughts` |
 | OpenTelemetry GenAI | `gen_ai.usage.input_tokens` (full prompt), `gen_ai.usage.cache_read.input_tokens`, `gen_ai.usage.cache_write.input_tokens` (and their older names) | `input = total − reads − writes`. Only model calls count: tool spans are skipped, and an `invoke_agent` span is used only when its trace has no model calls, because its totals repeat theirs |
 | Codex logs | `codex.sse_event` with `response.completed`: input includes cached | `input = input − cached`. Signed in with a ChatGPT plan: provider `chatgpt`, $0 |
@@ -70,12 +71,42 @@ fields only, never inputs or outputs.
 | `status`, `latency_ms` | `level = ERROR` is an error; `latency` × 1000 |
 | `provider_reported_cost_usd` | `totalCost` (used only when Burnrate has no price for the model) |
 
+## OpenRouter
+
+`burnrate sync openrouter` reads `GET /api/v1/activity` once for the account and once per API key. It covers the last 30
+finished UTC days, as totals per day, model and upstream endpoint.
+
+| Burnrate | OpenRouter activity row |
+|---|---|
+| `request_id` | `openrouter:` + day + endpoint + start of the key's hash |
+| `provider`, `model` | `openrouter`; the full slug, e.g. `anthropic/claude-opus-5.6` |
+| `project` | the API key's name. Usage no listed key accounts for goes to `openrouter` |
+| tokens | `input = prompt − cached`, `cached_input = cached`, `output = completion` (which includes reasoning) |
+| `provider_reported_cost_usd` | `usage` (credits) + `byok_usage_inference` (what your own provider key was charged) |
+| `attributes` | `requests` (calls in that row), `upstream_provider`, `own_key_cost_usd` |
+
+## Local Claude Code and Codex logs
+
+`burnrate local` reads these into a temporary database of its own. Conversation text is skipped.
+
+| Burnrate | Claude Code (`~/.claude/projects`) | Codex (`~/.codex/sessions`) |
+|---|---|---|
+| one event | one reply, by message and request id, across all files | one `token_usage_record`; in older versions, one change of the running total |
+| tokens | `message.usage`, 1:1, with one-hour cache writes | `input = input − cached − written` |
+| `project` | the repository or folder the session ran in (its name only) | same |
+| `feature` | `claude-code:main` or `claude-code:subagent` | `codex` |
+| `trace_id` | the session | the session |
+
+`CLAUDE_CONFIG_DIR` and `CODEX_HOME` are followed if set. Codex logs it has compressed (`.jsonl.zst`) need Python 3.14
+or later; otherwise they are skipped, and the command says how many.
+
 ## Cost formula
 
 ```
 cost = input_tokens        × input_rate
      + cached_input_tokens × (cached_input_rate ?? input_rate)
-     + cache_write_tokens  × (cache_write_rate ?? input_rate)
+     + (cache_write_tokens − cache_write_1h_tokens) × (cache_write_rate ?? input_rate)
+     + cache_write_1h_tokens × one_hour_rate        (Anthropic: 2 × input_rate; others: as above)
      + output_tokens       × output_rate            (rates are USD / 1M tokens)
 ```
 

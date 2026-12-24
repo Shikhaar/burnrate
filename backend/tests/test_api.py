@@ -91,6 +91,17 @@ def test_demo_dataset_surfaces_planted_signals(seeded):
     assert recon["anthropic"]["status"] == "ok"
 
 
+def test_demo_stories_have_the_right_ending(seeded):
+    """The demo plants a wrong rate and a real saving; the billing check and the measurement must find them."""
+    assert seeded.get("/api/meta").json()["demo"] is True
+    claims = [f for f in seeded.get("/api/reconciliation/findings").json()["findings"] if f["strength"] == "strong"]
+    assert [(f["model"], round(f["ratio"]), f["matches"][0]) for f in claims] == [
+        ("claude-haiku-4-5", 3, "claude-sonnet-4-5")]
+    assert "This is not a real bill" in seeded.get("/api/reconciliation/report").text
+    (saving,) = seeded.get("/api/savings").json()["items"]
+    assert saving["status"] == "confirmed" and saving["monthly_savings_usd"] > 0
+
+
 def test_breakdown_shares_sum_to_one(seeded):
     items = seeded.get("/api/breakdown?dimension=project&limit=3").json()["items"]
     assert items[-1]["key"] == "(other)"

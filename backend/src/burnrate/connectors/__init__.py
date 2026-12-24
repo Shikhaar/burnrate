@@ -7,6 +7,7 @@ see prompts. The admin keys themselves can manage the provider account; see docs
   through an SDK, and store it as usage events costed at what the tool charged.
 - Gateway connectors (LiteLLM, Langfuse) import calls your apps already log there, so teams using
   them need no Burnrate SDK. Burnrate prices those calls itself and checks them against the bill.
+- OpenRouter's activity report gives daily totals per model and API key, at what OpenRouter charged.
 """
 
 from __future__ import annotations
@@ -28,6 +29,8 @@ from burnrate.connectors.google_billing import fetch_google_costs
 from burnrate.connectors.langfuse import fetch_langfuse_events, fetch_langfuse_scores
 from burnrate.connectors.litellm import fetch_litellm_events
 from burnrate.connectors.openai import fetch_openai_costs
+from burnrate.connectors.openrouter import PREFIX as OPENROUTER_PREFIX
+from burnrate.connectors.openrouter import fetch_openrouter_events
 from burnrate.models import BilledCost, UsageEvent
 from burnrate.schemas import IngestResult
 from burnrate.services.ingest import ingest_events
@@ -81,7 +84,7 @@ def sync_billing(session: Session, provider: str, start: date, client: httpx.Cli
     return len(lines)
 
 
-USAGE_PROVIDERS = ("cursor", "copilot", "litellm", "langfuse")
+USAGE_PROVIDERS = ("cursor", "copilot", "openrouter", "litellm", "langfuse")
 INGEST_CHUNK = 1000
 
 
@@ -103,6 +106,13 @@ def sync_usage(session: Session, provider: str, start: date, client: httpx.Clien
             events = fetch_copilot_events(http, settings.github_token, settings.github_org, start,
                                           imported=imported_days(list(stored), settings.github_org))
             source = "github"
+        elif provider == "openrouter":
+            if not settings.openrouter_key:
+                raise SystemExit("Set BURNRATE_OPENROUTER_KEY to import OpenRouter spend.")
+            stored = session.scalars(select(UsageEvent.day).distinct().where(
+                UsageEvent.day >= start, UsageEvent.request_id.startswith(OPENROUTER_PREFIX, autoescape=True)))
+            events = fetch_openrouter_events(http, settings.openrouter_key, start, stored=list(stored))
+            source = "openrouter"
         elif provider == "litellm":
             if not (settings.litellm_url and settings.litellm_api_key):
                 raise SystemExit("Set BURNRATE_LITELLM_URL and BURNRATE_LITELLM_API_KEY to import LiteLLM spend logs.")

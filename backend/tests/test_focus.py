@@ -45,6 +45,16 @@ def test_each_token_class_is_its_own_charge(usage):
     assert sum(int(r["x_RequestCount"]) for r in rows.values()) == 3  # calls aren't repeated per token class
 
 
+def test_hour_long_cache_writes_are_a_charge_of_their_own(session):
+    ingest_events(session, [EventIn(provider="anthropic", model="claude-opus-5-6", cache_write_tokens=1000,
+                                    cache_write_1h_tokens=900)])
+    rows = {r["SkuMeter"]: r for r in _rows(session)}
+    assert {m: (r["ConsumedQuantity"], r["ListUnitPrice"]) for m, r in rows.items()} == {
+        "Cache Write Tokens (1 Hour)": ("900", "8"), "Cache Write Tokens": ("100", "5")}
+    assert len({r["SkuId"] for r in rows.values()}) == 2
+    assert sum(float(r["ListCost"]) for r in rows.values()) == pytest.approx((900 * 8 + 100 * 5) / 1e6)
+
+
 def test_costs_are_list_cost_and_never_claimed_as_billed(usage):
     rows = _rows(usage)
     for r in rows:

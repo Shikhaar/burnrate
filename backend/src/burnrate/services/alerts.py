@@ -1,9 +1,9 @@
-"""Evaluate budget, anomaly and runaway-run conditions, persist new alerts, and deliver them to a webhook.
+"""Evaluate budget, anomaly, runaway-run and price-rise conditions, persist new alerts, and deliver them to a webhook.
 
 The API runs this on its own every `BURNRATE_ALERT_INTERVAL_MINUTES` (default 15); `burnrate alerts`
 runs it once, e.g. from cron when the built-in timer is off. Dedupe keys make it safe
 to run as often as you like: a budget alerts once per month per status, an anomaly once per day,
-a runaway run once.
+a runaway run once, an announced price rise once.
 Failed webhook deliveries are retried with backoff, and again on later runs.
 """
 
@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import httpx
 from sqlalchemy import select
@@ -20,8 +20,8 @@ from sqlalchemy.orm import Session
 from burnrate.db import insert_ignoring_conflicts
 from burnrate.metrics import ALERTS_FIRED, WEBHOOK_DELIVERIES
 from burnrate.models import Alert
-from burnrate.services import anomalies, app_settings, budgets, jira, runaways
-from burnrate.services.analytics import today
+from burnrate.services import anomalies, app_settings, budgets, jira, price_changes, runaways
+from burnrate.services.analytics import Window, today, total_cost
 
 ANOMALY_LOOKBACK_DAYS = 2
 ATTEMPTS_PER_RUN = 3
@@ -29,6 +29,11 @@ MAX_DELIVERY_ATTEMPTS = 5
 BACKOFF_SECONDS = 0.5
 RETRY_WINDOW = timedelta(hours=24)
 NOTIFY_ANOMALY_SEVERITIES = {"high", "medium"}
+# A price rise is worth a message when it adds this much a month and this share of all spend.
+PRICE_RISE_NOTICE_DAYS = 30
+PRICE_RISE_MIN_USD = 10.0
+PRICE_RISE_MIN_SHARE = 0.01
+PRICE_RISE_HIGH_SHARE = 0.10
 EMOJI = {"high": ":rotating_light:", "medium": ":warning:", "low": ":information_source:"}
 
 
@@ -62,7 +67,45 @@ def _candidates(session: Session) -> list[Alert]:
     for r in runaways.detect(session):
         out.append(Alert(dedupe_key=f"runaway:{r['trace_id']}", kind="runaway", severity=r["severity"],
                          title=f"Runaway run: {r['name']}"[:300], detail=r["message"][:1000]))
+    return out + _price_rises(session)
+
+
+def _price_rises(session: Session) -> list[Alert]:
+    on = today()
+    month = total_cost(session, Window.last(price_changes.USAGE_DAYS, on - timedelta(days=1)))
+    out = []
+    for c in price_changes.upcoming(session, on, PRICE_RISE_NOTICE_DAYS)["items"]:
+        extra = c["delta_monthly_usd"]
+        if extra < PRICE_RISE_MIN_USD or extra < month * PRICE_RISE_MIN_SHARE:
+            continue
+        starts = date.fromisoformat(c["effective_from"])
+        rates = ", ".join(
+            f"{label} {_price(old)} to {_price(new)}"
+            for label, key in (("input", "input_per_mtok"), ("cached input", "cached_input_per_mtok"),
+                               ("cache writes", "cache_write_per_mtok"), ("output", "output_per_mtok"))
+            if (new := c["new_price"][key]) is not None and new != (old := _rate(c["current_price"], key))
+        )
+        out.append(Alert(
+            dedupe_key=f"price:{c['provider']}:{c['model']}:{c['effective_from']}",
+            kind="price_rise",
+            severity="high" if extra >= month * PRICE_RISE_HIGH_SHARE else "medium",
+            title=f"Price rise on {starts.day} {starts:%b %Y}: {c['model']}"[:300],
+            detail=f"The same usage as the last 30 days will cost ${c['new_monthly_usd']:,.2f} a month instead of "
+                   f"${c['current_monthly_usd']:,.2f} (+${extra:,.2f}). Per 1M tokens: {rates}. "
+                   f"Most of it: {c['workloads'][0]['scope']}."[:1000],
+        ))
     return out
+
+
+def _price(rate: float) -> str:
+    """$1.50, but $0.075: at least two decimals, more when the rate has them."""
+    text = f"{rate:.4f}".rstrip("0")
+    return f"${text}{'0' * max(0, 2 - len(text.split('.')[1]))}"
+
+
+def _rate(price: dict, key: str) -> float:
+    """Cache rates that aren't listed are charged as normal input."""
+    return price["input_per_mtok"] if price[key] is None else price[key]
 
 
 def _deliver(http: httpx.Client, url: str, alert: Alert, sleep: Callable[[float], None]) -> None:
@@ -158,8 +201,8 @@ def recent(session: Session, days: int = 30) -> list[dict]:
     ]
 
 
-TEST_MESSAGE = (":white_check_mark: *Burnrate is connected.* Budget, spend-spike and runaway-run alerts will be "
-                "posted to this channel.")
+TEST_MESSAGE = (":white_check_mark: *Burnrate is connected.* Budget, spend-spike, runaway-run and price-rise alerts "
+                "will be posted to this channel.")
 
 
 def send_test(url: str, client: httpx.Client | None = None) -> str | None:

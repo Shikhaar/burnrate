@@ -47,7 +47,8 @@ jobs:
               for path in ["/healthz", "/api/overview", "/api/breakdown?dimension=feature", "/api/timeseries",
                            "/api/anomalies", "/api/forecast", "/api/reconciliation", "/api/insights",
                            "/api/budgets", "/api/events", "/api/pricing", "/api/meta", "/api/traces",
-                           "/api/export/focus"]:
+                           "/api/export/focus", "/api/price-changes", "/api/reconciliation/findings",
+                           "/api/reconciliation/report", "/api/reconciliation/report?format=csv", "/api/savings"]:
                   r = c.get(path)
                   assert r.status_code == 200, (path, r.status_code, r.text[:300])
               assert c.get("/api/overview").json()["total_cost_usd"] > 0
@@ -114,6 +115,14 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm build
+
+  package:
+    # Builds the Python package with the dashboard inside, installs it and runs `burnrate demo`.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/package
 
   docker:
     # Builds every image and runs the full stack exactly as the README's Docker quickstart does.

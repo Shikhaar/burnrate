@@ -32,6 +32,7 @@ burnrate = "burnrate.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/burnrate"]
+artifacts = ["src/burnrate/dashboard/**"]  # built by `make dashboard`, so git ignores it
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

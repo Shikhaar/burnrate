@@ -3,7 +3,7 @@
 ```
   Your apps ──► Burnrate SDK (batched, async) ──┐   (LangChain handler, AI SDK middleware)
   OTel spans, coding-agent telemetry ──► OTLP ──┼──► POST /v1/*  ──► usage_events (immutable)
-  Cursor / Copilot admin APIs ──► usage sync ───┼──────────────────────► │
+  Cursor / Copilot / OpenRouter ──► usage sync ─┼──────────────────────► │
                                                 │                 pricing engine (versioned registry)
                                                 │                        ▼
   Provider admin APIs ──► billing connectors ───┴──► billed_costs    event_costs (derived)
@@ -32,10 +32,20 @@ lists charges that aren't for tokens (web search, grounding, storage) on their o
 count could have predicted them. A synced day replaces everything stored for that day, so a renamed
 or corrected charge is never counted twice, and days a provider hasn't finished billing wait.
 
+**A gap isn't a claim until it has a shape.** The billing check only says a charge is worth claiming when
+the bill is a steady multiple of list price for several days, which is what a wrong rate looks like. Failed calls
+that seem to be charged are something to ask about, and uneven gaps are more likely missing logs, so it says
+to check those first. Each finding lists what else could explain it.
+
 **Coding tools are imported, then costed at what they charged.** Cursor and GitHub Copilot
 aren't called through an SDK, so `burnrate sync cursor|copilot` pulls their usage from admin APIs into
 `usage_events` (idempotent keys, so re-syncing is safe). Their models aren't priced per token in the
-registry, so each event's cost is what the tool billed, and reconciliation skips them.
+registry, so each event's cost is what the tool billed, and reconciliation skips them. OpenRouter works the same way.
+
+**Local logs never mix with a real database.** `burnrate local` reads Claude Code's and Codex's own logs into a temporary
+database, like the demo's. Those logs don't say whether a call was paid per token or covered by a subscription, so next to
+real bills they would look like a gap. Since that view has no login, it answers only on this computer and only under
+its own address, so a website can't read it through your browser.
 
 **Two collection paths, no forced gateway.** Teams add the SDK (one line per call) or point an
 existing OpenTelemetry pipeline at `/v1/otlp/v1/traces`. Nothing sits in the inference request
@@ -67,6 +77,11 @@ check model-routing tips: with 30 scored runs on each model, a tip is marked as 
 scores if the smaller model's success rate is, at worst, 5 points lower (95% interval), and dropped
 if it is clearly worse. Runs are compared as two groups, not task by task, so it is evidence rather
 than proof: send both models similar work.
+
+**A saving is measured, not claimed.** Total spend moves with traffic and prices, so a finished tip is
+judged on cost per successful call, with both periods priced on the same day's price list. The 95% range
+comes from how much that cost varies between days. Two changes to one workload in the same weeks can't be
+told apart, so their savings aren't added up.
 
 **Exports follow a standard.** The FOCUS 1.5 export gives each token class its own row and puts
 Burnrate's figure in `ListCost`, because tokens × published price is what that column means.

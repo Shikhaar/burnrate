@@ -42,6 +42,7 @@ function SortTh({
 
 export default function PricingPage() {
   const q = usePricing();
+  const [today] = useState(() => new Date().toISOString().slice(0, 10));
   const [provider, setProvider] = useState("all");
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState<SortState>({ key: "model", dir: 1 });
@@ -152,7 +153,13 @@ export default function PricingPage() {
                           {p.input_per_mtok ? `${(p.output_per_mtok / p.input_per_mtok).toFixed(1)}×` : "—"}
                         </Td>
                         <Td align="right" className="hidden text-muted lg:table-cell">
-                          {p.effective_from ? day(p.effective_from) : "—"}
+                          {p.effective_from && p.effective_from > today ? (
+                            <span className="text-warn">from {day(p.effective_from)}</span>
+                          ) : p.effective_from ? (
+                            day(p.effective_from)
+                          ) : (
+                            "—"
+                          )}
                         </Td>
                       </tr>
                     ))}

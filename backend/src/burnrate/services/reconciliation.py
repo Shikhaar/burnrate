@@ -13,10 +13,16 @@ from burnrate.services.analytics import COST, Window, _as_date, _base, _in
 
 # Deltas inside this band are normal (rounding, billing-day boundaries, unlogged retries).
 TOLERANCE_PCT = 2.0
-# Usage connectors store what these tools charged as the event cost, and coding agents signed in with a
+# Usage connectors store what these services charged as the event cost, and coding agents signed in with a
 # subscription have no per-token bill, so there is no estimate to check.
-BILLED_AT_SOURCE = {"cursor", "github-copilot", *SUBSCRIPTION_PROVIDERS}
+BILLED_AT_SOURCE = {"cursor", "github-copilot", "openrouter", *SUBSCRIPTION_PROVIDERS}
 MAX_DETAIL_ROWS = 20
+
+
+def listed_name(book: PriceBook, provider: str, model: str, day: date) -> str:
+    """Dated snapshots and previews go by the name on the price list, so bill and usage line up."""
+    price = book.resolve(provider, model, day) or book.resolve(provider, f"{model}-preview", day)
+    return price.model if price else model
 
 
 def reconcile(session: Session, days: int) -> dict:
@@ -100,11 +106,6 @@ def _details(session: Session, w: Window) -> dict[str, dict]:
 
     book = PriceBook.from_session(session)
 
-    def name(provider: str, model: str, day: date) -> str:
-        """Dated snapshots and previews go by the name on the price list, so both sides line up."""
-        price = book.resolve(provider, model, day) or book.resolve(provider, f"{model}-preview", day)
-        return price.model if price else model
-
     def pair() -> dict[str, float]:
         return {"estimated_usd": 0.0, "billed_usd": 0.0}
 
@@ -117,7 +118,7 @@ def _details(session: Session, w: Window) -> dict[str, dict]:
         if day not in itemized.get(p, ()):
             continue
         if b.token_type:
-            models[p][name(p, b.model, day) if b.model else "(not named)"]["billed_usd"] += b.amount_usd
+            models[p][listed_name(book, p, b.model, day) if b.model else "(not named)"]["billed_usd"] += b.amount_usd
             types[p][b.token_type]["billed_usd"] += b.amount_usd
         else:
             other[p][b.line_item.split(" [")[0]] += b.amount_usd
@@ -135,7 +136,7 @@ def _details(session: Session, w: Window) -> dict[str, dict]:
         p, day = e.provider, _as_date(e.day)
         if day not in itemized[p]:
             continue
-        models[p][name(p, e.model, day)]["estimated_usd"] += float(e.total)
+        models[p][listed_name(book, p, e.model, day)]["estimated_usd"] += float(e.total)
         split = {k: float(getattr(e, k)) for k in parts}
         # A cost the client reported itself comes as one amount.
         split["not_split"] = float(e.total) - sum(split.values())

@@ -15,10 +15,18 @@ from burnrate.services.audit import record_audit
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="burnrate", description="Burnrate admin CLI")
-    sub = parser.add_subparsers(dest="cmd", required=True)
+    parser = argparse.ArgumentParser(prog="burnrate", description="Without a command, does the same as `local`.")
+    sub = parser.add_subparsers(dest="cmd", metavar="command")
 
     sub.add_parser("init", help="Create tables and load the default price registry")
+
+    lo = sub.add_parser("local", help="Open the dashboard on this computer's own Claude Code and Codex usage, or on "
+                                      "example data if there is none")
+    lo.add_argument("--days", type=int, default=90, help="How far back to read (default: 90)")
+    d = sub.add_parser("demo", help="Try Burnrate on made-up data: opens the dashboard, touches nothing else")
+    for x in (lo, d):
+        x.add_argument("--port", type=int, default=8000, help="Default: 8000, or any free port if it's taken")
+        x.add_argument("--no-browser", action="store_true", help="Print the address instead of opening it")
 
     s = sub.add_parser("seed", help="Load the deterministic demo dataset (replaces existing data)")
     s.add_argument("--days", type=int, default=90)
@@ -62,6 +70,14 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("check-prices", help="Compare the price list with genai-prices (downloads public data, changes "
                                         "nothing)")
 
+    sub.add_parser("price-changes", help="Show announced price changes and what they add to your monthly bill")
+
+    b = sub.add_parser("billing-check", help="Report where a provider's bill looks too high, with evidence to send")
+    b.add_argument("--days", type=int, default=30)
+    b.add_argument("--provider", help="Only this provider (default: every provider with a bill)")
+    b.add_argument("--out", type=Path, help="File to write (default: print to the terminal)")
+    b.add_argument("--csv", action="store_true", help="The daily figures as a CSV instead of the report")
+
     f = sub.add_parser("export-focus", help="Write usage and list cost as a FOCUS 1.5 CSV for FinOps tools")
     f.add_argument("--days", type=int, default=30)
     f.add_argument("--out", type=Path, help="File to write (default: print to the terminal)")
@@ -72,14 +88,17 @@ def main(argv: list[str] | None = None) -> int:
                         "provider's own bill is loaded as well)")
 
     c = sub.add_parser("sync", help="Pull billed costs (openai, anthropic, google), coding-tool usage (cursor, "
-                                    "copilot) or calls logged in an LLM gateway (litellm, langfuse)")
-    c.add_argument("provider", choices=["openai", "anthropic", "google", "cursor", "copilot", "litellm", "langfuse",
-                                        "all"])
+                                    "copilot), OpenRouter spend, or calls logged in an LLM gateway (litellm, "
+                                    "langfuse)")
+    c.add_argument("provider", choices=["openai", "anthropic", "google", "cursor", "copilot", "openrouter", "litellm",
+                                        "langfuse", "all"])
     c.add_argument("--days", type=int, default=31)
 
-    sub.add_parser("alerts", help="Evaluate budgets, anomalies and runaway runs, and send new alerts to the webhook")
+    sub.add_parser("alerts", help="Evaluate budgets, anomalies, runaway runs and price rises, and send new alerts "
+                                  "to the webhook")
 
-    args = parser.parse_args(argv)
+    argv = sys.argv[1:] if argv is None else argv
+    args = parser.parse_args(argv or ["local"])
     if args.cmd == "generate-secret-key":  # needs no database
         from burnrate.services.secrets import generate_key
 
@@ -87,6 +106,10 @@ def main(argv: list[str] | None = None) -> int:
         print("Set it as BURNRATE_SECRET_KEY on the API and sync jobs. Keep it out of the database and backups.",
               file=sys.stderr)
         return 0
+    if args.cmd in ("local", "demo"):  # these have their own database
+        from burnrate import demo
+
+        return demo.run(args.port, not args.no_browser, args.days if args.cmd == "local" else None)
     init_db()
     with SessionLocal() as session:
         sync_registry(session)
@@ -156,6 +179,29 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Added {added} price entries; repriced {n:,} events.")
         elif args.cmd == "check-prices":
             return _check_prices(session)
+        elif args.cmd == "price-changes":
+            from burnrate.services import price_changes
+
+            result = price_changes.upcoming(session)
+            for c in result["items"]:
+                print(f"{c['effective_from']}  {c['provider']}/{c['model']}: ${c['current_monthly_usd']:,.2f} to "
+                      f"${c['new_monthly_usd']:,.2f} a month ({c['delta_monthly_usd']:+,.2f})")
+            print(f"{len(result['items'])} announced price change(s) in the next {result['horizon_days']} days affect "
+                  f"your last 30 days of usage: {result['total_delta_monthly_usd']:+,.2f} USD a month.")
+        elif args.cmd == "billing-check":
+            from burnrate.services import overcharges
+
+            report = overcharges.find(session, args.days, args.provider)
+            if not report["providers"]:
+                print("No bills to check. Load them with `burnrate sync`.", file=sys.stderr)
+                return 1
+            text = overcharges.to_csv(report) if args.csv else overcharges.to_markdown(report)
+            if args.out:
+                args.out.write_text(text, encoding="utf-8")
+                print(f"Wrote {args.out}: ${report['claim_usd']:,.2f} worth claiming, ${report['ask_usd']:,.2f} worth "
+                      f"asking about, ${report['check_first_usd']:,.2f} to check in your own logs first.")
+            else:
+                sys.stdout.write(text)
         elif args.cmd == "export-focus":
             from burnrate.services import focus
             from burnrate.services.analytics import Window
@@ -191,6 +237,7 @@ def main(argv: list[str] | None = None) -> int:
                 s = get_settings()
                 configured = {**{p: billing_configured(p) for p in FETCHERS},
                               "cursor": s.cursor_admin_key, "copilot": s.github_token and s.github_org,
+                              "openrouter": s.openrouter_key,
                               "litellm": s.litellm_url and s.litellm_api_key,
                               "langfuse": s.langfuse_public_key and s.langfuse_secret_key}
                 providers = [p for p in (*FETCHERS, *USAGE_PROVIDERS) if configured[p]]

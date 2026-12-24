@@ -9,7 +9,8 @@ from datetime import UTC, date, datetime, timedelta
 from sqlalchemy import BigInteger, Select, cast, func, literal_column, select
 from sqlalchemy.orm import Session
 
-from burnrate.models import EventCost, UsageEvent
+from burnrate.config import get_settings
+from burnrate.models import BilledCost, EventCost, UsageEvent
 
 DIMENSIONS = {
     "provider": UsageEvent.provider,
@@ -249,6 +250,11 @@ def list_events(session: Session, limit: int, offset: int, filters: dict[str, st
     }
 
 
+def is_demo(session: Session) -> bool:
+    """Is the example dataset loaded? `burnrate seed` marks the bills it makes up."""
+    return session.scalar(select(BilledCost.id).where(BilledCost.source == "demo").limit(1)) is not None
+
+
 def meta(session: Session) -> dict:
     def distinct(col) -> list[str]:
         return sorted(v for v in session.scalars(select(col).distinct()) if v)
@@ -260,4 +266,7 @@ def meta(session: Session) -> dict:
         "features": distinct(UsageEvent.feature),
         "teams": distinct(UsageEvent.team),
         "environments": distinct(UsageEvent.environment),
+        # The demo names real companies, so the dashboard says its numbers are made up.
+        "demo": is_demo(session),
+        "local": get_settings().local_view,
     }

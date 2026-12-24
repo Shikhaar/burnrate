@@ -72,6 +72,9 @@ export function ms(n: number | null | undefined): string {
   if (!isNum(n)) return "—";
   if (n >= 1000) {
     const secs = n / 1000;
+    const mins = Math.round(secs / 60);
+    if (mins >= 60) return `${Math.floor(mins / 60)}h ${mins % 60}m`;
+    if (secs >= 120) return `${mins}m`;
     // Pick precision after rounding so 9960ms reads "10s", not "10.0s".
     return Number(secs.toFixed(1)) >= 10 ? `${Math.round(secs)}s` : `${secs.toFixed(1)}s`;
   }

@@ -1,0 +1,22 @@
+name: Release
+
+# Push a tag such as v0.1.0 (matching `version` in backend/pyproject.toml) to publish the package on GitHub.
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/package
+      - name: The tag must match the package version
+        run: test -f "dist/burnrate-${GITHUB_REF_NAME#v}-py3-none-any.whl"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/burnrate-*.whl --verify-tag --generate-notes
