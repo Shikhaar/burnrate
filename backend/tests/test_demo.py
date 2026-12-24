@@ -91,6 +91,7 @@ def test_demo_without_a_dashboard_says_what_to_do(monkeypatch, tmp_path, capsys)
 
 def test_port_of_a_demo_that_just_stopped_is_reused():
     with socket.socket() as server:
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # as uvicorn does; Linux needs it on both
         server.bind((demo.HOST, 0))
         server.listen()
         port = server.getsockname()[1]
