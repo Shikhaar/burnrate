@@ -1,7 +1,7 @@
 """Connectors for provider admin APIs. They call only read-only cost and usage endpoints and never
 see prompts. The admin keys themselves can manage the provider account; see docs/deploy.md.
 
-- Billing connectors (OpenAI, Anthropic) pull what the provider charged into `BilledCost` for
+- Billing connectors (OpenAI, Anthropic, Google) pull what the provider charged into `BilledCost` for
   reconciliation against Burnrate's token-based estimates.
 - Usage connectors (Cursor, GitHub Copilot) pull spend from AI coding tools that apps don't call
   through an SDK, and store it as usage events costed at what the tool charged.
@@ -11,57 +11,74 @@ see prompts. The admin keys themselves can manage the provider account; see docs
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from dataclasses import replace
 from datetime import UTC, date, datetime, time
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from burnrate.config import get_settings
+from burnrate.config import Settings, get_settings
 from burnrate.connectors.anthropic import fetch_anthropic_costs
-from burnrate.connectors.copilot import fetch_copilot_events
+from burnrate.connectors.billing import BilledLine
+from burnrate.connectors.copilot import fetch_copilot_events, imported_days
 from burnrate.connectors.cursor import fetch_cursor_events
+from burnrate.connectors.google_billing import fetch_google_costs
 from burnrate.connectors.langfuse import fetch_langfuse_events, fetch_langfuse_scores
 from burnrate.connectors.litellm import fetch_litellm_events
 from burnrate.connectors.openai import fetch_openai_costs
-from burnrate.models import BilledCost
+from burnrate.models import BilledCost, UsageEvent
 from burnrate.schemas import IngestResult
 from burnrate.services.ingest import ingest_events
 
-# Each fetcher yields (day, line_item, amount_usd).
-FETCHERS: dict[str, tuple[Callable, str]] = {
-    "openai": (fetch_openai_costs, "openai_admin_key"),
-    "anthropic": (fetch_anthropic_costs, "anthropic_admin_key"),
+Fetcher = Callable[[httpx.Client, Settings, date], Iterable[BilledLine]]
+
+# How to fetch each provider's bill, and the settings it needs.
+FETCHERS: dict[str, tuple[Fetcher, tuple[str, ...]]] = {
+    "openai": (lambda http, s, start: fetch_openai_costs(http, s.openai_admin_key, start), ("openai_admin_key",)),
+    "anthropic": (lambda http, s, start: fetch_anthropic_costs(http, s.anthropic_admin_key, start),
+                  ("anthropic_admin_key",)),
+    "google": (lambda http, s, start: fetch_google_costs(
+        http, s.google_billing_table, s.google_billing_credentials,
+        [name.strip() for name in s.google_billing_services.split(",") if name.strip()], start,
+        s.google_billing_location), ("google_billing_table", "google_billing_credentials")),
 }
 
 
+def billing_configured(provider: str) -> bool:
+    return all(getattr(get_settings(), field) for field in FETCHERS[provider][1])
+
+
 def sync_billing(session: Session, provider: str, start: date, client: httpx.Client | None = None) -> int:
-    fetch, key_field = FETCHERS[provider]
-    api_key = getattr(get_settings(), key_field)
-    if not api_key:
-        raise SystemExit(f"Set BURNRATE_{key_field.upper()} to sync {provider} billing.")
+    """Store what `provider` billed per day since `start`. Safe to re-run.
 
-    totals: dict[tuple[date, str], float] = {}
+    A day the provider reports replaces everything stored for that day, so a charge that is renamed,
+    corrected or split differently is never counted twice. Days it doesn't report are left as they are.
+    """
+    fetch, fields = FETCHERS[provider]
+    if not billing_configured(provider):
+        raise SystemExit(f"Set {' and '.join(f'BURNRATE_{f.upper()}' for f in fields)} to sync {provider} billing.")
+
+    today = datetime.now(UTC).date()
+    lines: dict[tuple[date, str], BilledLine] = {}
     with client or httpx.Client(timeout=30) as http:
-        for day, line_item, amount in fetch(http, api_key, start):
-            totals[(day, line_item)] = totals.get((day, line_item), 0.0) + amount
+        for line in fetch(http, get_settings(), start):
+            if line.day >= today:  # part of a day's bill against its full usage would look like a gap
+                continue
+            seen = lines.get((line.day, line.line_item))
+            lines[(line.day, line.line_item)] = (
+                replace(seen, amount_usd=seen.amount_usd + line.amount_usd) if seen else line)
 
-    existing = {
-        (b.day, b.line_item): b
-        for b in session.scalars(
-            select(BilledCost).where(BilledCost.provider == provider, BilledCost.day >= start)
-        )
-    }
-    for (day, line_item), amount in totals.items():
-        row = existing.get((day, line_item))
-        if row:
-            row.amount_usd = round(amount, 6)
-        else:
-            session.add(BilledCost(provider=provider, day=day, line_item=line_item,
-                                   amount_usd=round(amount, 6), source="api"))
+    session.execute(delete(BilledCost).where(BilledCost.provider == provider,
+                                             BilledCost.day.in_({day for day, _ in lines})))
+    session.add_all(
+        BilledCost(provider=provider, day=line.day, line_item=line.line_item, amount_usd=round(line.amount_usd, 6),
+                   model=line.model, token_type=line.token_type, api_key_id=line.api_key_id, source="api")
+        for line in lines.values()
+    )
     session.commit()
-    return len(totals)
+    return len(lines)
 
 
 USAGE_PROVIDERS = ("cursor", "copilot", "litellm", "langfuse")
@@ -81,7 +98,10 @@ def sync_usage(session: Session, provider: str, start: date, client: httpx.Clien
         elif provider == "copilot":
             if not (settings.github_token and settings.github_org):
                 raise SystemExit("Set BURNRATE_GITHUB_TOKEN and BURNRATE_GITHUB_ORG to sync GitHub Copilot spend.")
-            events = fetch_copilot_events(http, settings.github_token, settings.github_org, start)
+            stored = session.scalars(select(UsageEvent.request_id).where(
+                UsageEvent.provider == "github-copilot", UsageEvent.day >= start, UsageEvent.request_id.is_not(None)))
+            events = fetch_copilot_events(http, settings.github_token, settings.github_org, start,
+                                          imported=imported_days(list(stored), settings.github_org))
             source = "github"
         elif provider == "litellm":
             if not (settings.litellm_url and settings.litellm_api_key):

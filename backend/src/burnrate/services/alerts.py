@@ -1,8 +1,9 @@
-"""Evaluate budget and anomaly conditions, persist new alerts, and deliver them to a webhook.
+"""Evaluate budget, anomaly and runaway-run conditions, persist new alerts, and deliver them to a webhook.
 
 The API runs this on its own every `BURNRATE_ALERT_INTERVAL_MINUTES` (default 15); `burnrate alerts`
 runs it once, e.g. from cron when the built-in timer is off. Dedupe keys make it safe
-to run as often as you like: a budget alerts once per month per status, an anomaly once per day.
+to run as often as you like: a budget alerts once per month per status, an anomaly once per day,
+a runaway run once.
 Failed webhook deliveries are retried with backoff, and again on later runs.
 """
 
@@ -19,7 +20,7 @@ from sqlalchemy.orm import Session
 from burnrate.db import insert_ignoring_conflicts
 from burnrate.metrics import ALERTS_FIRED, WEBHOOK_DELIVERIES
 from burnrate.models import Alert
-from burnrate.services import anomalies, app_settings, budgets, jira
+from burnrate.services import anomalies, app_settings, budgets, jira, runaways
 from burnrate.services.analytics import today
 
 ANOMALY_LOOKBACK_DAYS = 2
@@ -58,6 +59,9 @@ def _candidates(session: Session) -> list[Alert]:
             out.append(Alert(dedupe_key=f"anomaly:{a['id']}", kind="anomaly", severity=a["severity"],
                              title=f"Spend spike: {a['dimension']} {a['key']}",
                              detail=(a["message"] + related)[:1000]))
+    for r in runaways.detect(session):
+        out.append(Alert(dedupe_key=f"runaway:{r['trace_id']}", kind="runaway", severity=r["severity"],
+                         title=f"Runaway run: {r['name']}"[:300], detail=r["message"][:1000]))
     return out
 
 
@@ -154,8 +158,8 @@ def recent(session: Session, days: int = 30) -> list[dict]:
     ]
 
 
-TEST_MESSAGE = (":white_check_mark: *Burnrate is connected.* Budget and spend-spike alerts will be posted "
-                "to this channel.")
+TEST_MESSAGE = (":white_check_mark: *Burnrate is connected.* Budget, spend-spike and runaway-run alerts will be "
+                "posted to this channel.")
 
 
 def send_test(url: str, client: httpx.Client | None = None) -> str | None:

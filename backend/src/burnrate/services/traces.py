@@ -21,6 +21,7 @@ from burnrate.config import get_settings
 from burnrate.db import insert_ignoring_conflicts
 from burnrate.models import EventCost, TraceScore, UsageEvent
 from burnrate.schemas import IngestResult, ScoreIn
+from burnrate.services import outcomes
 from burnrate.services.analytics import COST, DIMENSIONS, TOKENS, Window
 
 SORTS = ("cost", "recent", "calls")
@@ -32,7 +33,7 @@ def _in_window(stmt, w: Window):
     return stmt.where(UsageEvent.trace_id.isnot(None), UsageEvent.day >= w.start, UsageEvent.day <= w.end)
 
 
-def _traces(w: Window, filters: dict[str, str | None]):
+def trace_rows(w: Window, filters: dict[str, str | None]):
     """One row per trace in the window: totals, a name, and its first step's project and customer.
 
     The name is the step name (feature) when every call in the trace shares it, as Langfuse traces do;
@@ -115,7 +116,7 @@ def _aware(ts: datetime) -> datetime:
 def list_traces(session: Session, days: int, limit: int = 50, offset: int = 0, sort: str = "cost",
                 filters: dict[str, str | None] | None = None, errors_only: bool = False) -> dict:
     w = Window.last(days)
-    t = _traces(w, filters or {})
+    t = trace_rows(w, filters or {})
     base = select(t)
     if errors_only:
         base = base.where(t.c.errors > 0)
@@ -144,6 +145,8 @@ def list_traces(session: Session, days: int, limit: int = 50, offset: int = 0, s
         .group_by(base.c.name).order_by(func.sum(base.c.cost).desc()).limit(20)
     ).all()
     workflow_scores = _workflow_scores(session, base)
+    workflow_outcomes = _workflow_outcomes(session, base)
+    overall = [sum(o[i] for o in workflow_outcomes.values()) for i in range(3)]
 
     count, cost, calls = totals
     return {
@@ -153,11 +156,13 @@ def list_traces(session: Session, days: int, limit: int = 50, offset: int = 0, s
             "cost_usd": round(cost, 4),
             "avg_cost_usd": round(cost / count, 6) if count else 0.0,
             "avg_calls": round(calls / count, 2) if count else 0.0,
+            **_outcome(*overall),
         },
         "workflows": [
             {"name": r.name or "(unnamed)", "traces": r.traces, "cost_usd": round(r.cost, 4),
              "avg_cost_usd": round(r.cost / r.traces, 6), "avg_calls": round(float(r.avg_calls), 2),
-             "failed_share": round(r.failed / r.traces, 4), "scores": workflow_scores.get(r.name, {})}
+             "failed_share": round(r.failed / r.traces, 4), "scores": workflow_scores.get(r.name, {}),
+             **_outcome(*workflow_outcomes.get(r.name, (0, 0, 0.0)))}
             for r in workflows
         ],
         "total": count,
@@ -199,6 +204,25 @@ def _workflow_scores(session: Session, traces) -> dict[str, dict[str, float]]:
     for name, score, value, _n in rows:
         out[name][score] = round(float(value), 4)
     return out
+
+
+def _workflow_outcomes(session: Session, traces) -> dict[str, tuple[int, int, float]]:
+    """Per workflow: runs with a verdict, how many of those succeeded, and what all of them cost."""
+    v = outcomes.verdicts()
+    rows = session.execute(
+        select(traces.c.name, func.count(), func.sum(v.c.success), func.sum(traces.c.cost))
+        .join(v, v.c.trace_id == traces.c.trace_id).group_by(traces.c.name)
+    ).all()
+    return {name: (int(n), int(ok), float(cost)) for name, n, ok, cost in rows}
+
+
+def _outcome(judged: int, succeeded: int, cost: float) -> dict:
+    """Failed runs cost money too, so a success carries the cost of the failures around it."""
+    return {
+        "judged_traces": judged,
+        "success_rate": round(succeeded / judged, 4) if judged else None,
+        "cost_per_success_usd": round(cost / succeeded, 6) if succeeded else None,
+    }
 
 
 # ---- detail ----------------------------------------------------------------------------------------------

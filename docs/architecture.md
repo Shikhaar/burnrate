@@ -2,7 +2,7 @@
 
 ```
   Your apps ──► Burnrate SDK (batched, async) ──┐   (LangChain handler, AI SDK middleware)
-  OTel GenAI spans ──► OTLP/HTTP receiver ──────┼──► POST /v1/*  ──► usage_events (immutable)
+  OTel spans, coding-agent telemetry ──► OTLP ──┼──► POST /v1/*  ──► usage_events (immutable)
   Cursor / Copilot admin APIs ──► usage sync ───┼──────────────────────► │
                                                 │                 pricing engine (versioned registry)
                                                 │                        ▼
@@ -27,6 +27,10 @@ only derived data (`burnrate pricing --since 2026-09-01`) and never loses the or
 unlogged retries, tool and search fees, rounding, and billing-day boundaries. The billing
 connectors pull what each provider actually charged into `billed_costs`. The reconciliation view
 compares the two only over days the provider has billed, and flags drift above a tolerance (2%).
+Where the bill names models and token types, it also shows which of them the gap comes from, and
+lists charges that aren't for tokens (web search, grounding, storage) on their own, since no token
+count could have predicted them. A synced day replaces everything stored for that day, so a renamed
+or corrected charge is never counted twice, and days a provider hasn't finished billing wait.
 
 **Coding tools are imported, then costed at what they charged.** Cursor and GitHub Copilot
 aren't called through an SDK, so `burnrate sync cursor|copilot` pulls their usage from admin APIs into
@@ -51,6 +55,21 @@ batches are counted as duplicates, so they are never double-billed.
 trailing 14-day window). A day must be statistically unusual (z ≥ 3.5), materially larger
 (+50%), *and* at least $5 above baseline. One earlier spike can't inflate the baseline and mask
 the next one.
+
+**Runaway runs are caught while they run.** Spike detection needs a finished day. Each alert check
+also looks at agent runs with a call in the last 30 minutes and flags one that has cost, or called,
+more than 3× what 95% of that workflow's runs stayed under, or that passes a fixed limit
+(`BURNRATE_RUNAWAY_RUN_USD`). Burnrate isn't in the request path, so it warns; it can't stop the run.
+
+**Success is measured, not assumed.** Cost per success uses only runs with a yes/no score (or a
+threshold you set) and spreads the cost of failed runs over the successful ones. The same scores
+check model-routing tips: with 30 scored runs on each model, a tip is marked as backed by your
+scores if the smaller model's success rate is, at worst, 5 points lower (95% interval), and dropped
+if it is clearly worse. Runs are compared as two groups, not task by task, so it is evidence rather
+than proof: send both models similar work.
+
+**Exports follow a standard.** The FOCUS 1.5 export gives each token class its own row and puts
+Burnrate's figure in `ListCost`, because tokens × published price is what that column means.
 
 **Forecasting that's explainable.** The model is a linear trend over 28 days multiplied by a
 day-of-week seasonality factor, with a 90% band from residual variance. It's simple enough for a

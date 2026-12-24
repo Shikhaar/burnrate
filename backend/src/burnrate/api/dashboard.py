@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy import select
@@ -8,7 +8,17 @@ from burnrate.auth import Principal, require_dashboard_access, require_unscoped
 from burnrate.db import get_session
 from burnrate.models import Budget, PriceEntry
 from burnrate.schemas import BudgetIn, Dimension
-from burnrate.services import alerts, analytics, anomalies, budgets, forecast, insights, reconciliation, traces
+from burnrate.services import (
+    alerts,
+    analytics,
+    anomalies,
+    budgets,
+    focus,
+    forecast,
+    insights,
+    reconciliation,
+    traces,
+)
 from burnrate.services.audit import actor_info, get_client_ip, record_audit
 
 router = APIRouter(prefix="/api", tags=["dashboard"], dependencies=[Depends(require_dashboard_access)])
@@ -54,6 +64,20 @@ def get_events(
 ) -> dict:
     filters = {"provider": provider, "model": model, "project": project, "feature": feature, "customer": customer}
     return analytics.list_events(session, limit, offset, filters)
+
+
+@router.get("/export/focus")
+def export_focus(
+    session: SessionDep,
+    days: Days = 30,
+    include: Annotated[list[Literal["customer", "user"]] | None, Query()] = None,
+    estimate_as_billed: bool = False,
+) -> Response:
+    """Usage and list cost as a FOCUS 1.5 CSV. Team-limited users get their own teams' rows."""
+    w = analytics.Window.last(days)
+    name = f"burnrate-focus-{w.start.isoformat()}-to-{w.end.isoformat()}.csv"
+    return Response(focus.to_csv(session, w, include or (), estimate_as_billed), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 @router.get("/traces")

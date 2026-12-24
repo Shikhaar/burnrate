@@ -8,7 +8,7 @@ from burnrate.connectors import sync_billing
 from burnrate.models import BilledCost
 
 
-def test_anthropic_cost_report_paginates_and_converts_cents(session, monkeypatch):
+def test_anthropic_keys_without_analytics_use_the_older_cost_report(session, monkeypatch):
     monkeypatch.setattr(get_settings(), "anthropic_admin_key", "sk-ant-admin-test")
     pages = {
         None: {"data": [{"starting_at": "2026-10-01T00:00:00Z", "results": [
@@ -21,6 +21,9 @@ def test_anthropic_cost_report_paginates_and_converts_cents(session, monkeypatch
 
     def handler(req: httpx.Request) -> httpx.Response:
         assert req.headers["x-api-key"] == "sk-ant-admin-test"
+        if req.url.path.endswith("/analytics/cost"):
+            return httpx.Response(403, json={"type": "error"})
+        assert req.url.path == "/v1/organizations/cost_report"
         return httpx.Response(200, json=pages[req.url.params.get("page")])
 
     n = sync_billing(session, "anthropic", date(2026, 10, 1), httpx.Client(transport=httpx.MockTransport(handler)))
@@ -112,7 +115,7 @@ def test_copilot_billing_usage_keeps_finished_copilot_days(session, monkeypatch)
     monkeypatch.setattr(get_settings(), "github_org", "Acme")
     real_fetch = copilot.fetch_copilot_events
     monkeypatch.setattr("burnrate.connectors.fetch_copilot_events",
-                        lambda http, token, org, start: real_fetch(http, token, org, start, today=date(2026, 11, 2)))
+                        lambda *a, **kw: real_fetch(*a, today=date(2026, 11, 2), **kw))
     months = []
 
     def item(day, sku, net, gross=None, product="Copilot", qty=1):
@@ -121,8 +124,10 @@ def test_copilot_billing_usage_keeps_finished_copilot_days(session, monkeypatch)
                 "netAmount": net, "organizationName": "Acme"}
 
     def handler(req: httpx.Request) -> httpx.Response:
-        assert req.url.path == "/organizations/Acme/settings/billing/usage"
         assert req.headers["authorization"] == "Bearer ghp_test"
+        if req.url.path == "/organizations/Acme/settings/billing/ai_credit/usage":
+            return httpx.Response(404)  # this organization has no per-model report
+        assert req.url.path == "/organizations/Acme/settings/billing/usage"
         months.append((req.url.params["year"], req.url.params["month"]))
         if req.url.params["month"] == "10":
             return httpx.Response(200, json={"usageItems": [
@@ -149,6 +154,75 @@ def test_copilot_billing_usage_keeps_finished_copilot_days(session, monkeypatch)
     assert premium.attributes["quantity"] == 175 and premium.attributes["gross_amount_usd"] == pytest.approx(7.0)
     cost = session.get(EventCost, premium.id)
     assert cost.total_cost_usd == pytest.approx(3.0) and cost.method == "provider_reported"
+
+
+def test_copilot_ai_credits_are_split_by_model_and_never_counted_twice(session, monkeypatch):
+    from burnrate.connectors import copilot, sync_usage
+    from burnrate.models import EventCost, UsageEvent
+
+    monkeypatch.setattr(get_settings(), "github_token", "ghp_test")
+    monkeypatch.setattr(get_settings(), "github_org", "Acme")
+    clock = {"today": date(2026, 11, 2)}
+    real_fetch = copilot.fetch_copilot_events
+    monkeypatch.setattr("burnrate.connectors.fetch_copilot_events",
+                        lambda *a, **kw: real_fetch(*a, today=clock["today"], **kw))
+    by_model = {"available": False}
+    asked = []
+
+    def total(day, net):
+        return {"date": f"{day}T00:00:00Z", "product": "Copilot", "sku": "Copilot AI Credits", "quantity": net * 100,
+                "unitType": "credits", "grossAmount": net, "netAmount": net}
+
+    def model_row(model, net, **tokens):
+        return {"product": "Copilot", "sku": "Copilot AI Credits", "model": model, "unitType": "credits",
+                "pricePerUnit": 0.01, "grossQuantity": net * 100, "grossAmount": net, "discountQuantity": 0,
+                "discountAmount": 0.0, "netQuantity": net * 100, "netAmount": net, **tokens}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/billing/usage"):
+            return httpx.Response(200, json={"usageItems": [
+                total("2026-11-01", 5.0), total("2026-11-02", 7.0), total("2026-11-03", 2.0)]})
+        if not by_model["available"]:
+            return httpx.Response(404)
+        assert req.headers["x-github-api-version"] == "2026-03-10"
+        day = tuple(int(req.url.params[k]) for k in ("year", "month", "day"))
+        asked.append(day)
+        if day == (2026, 11, 3):
+            return httpx.Response(200, json={"usageItems": []})  # nothing by model yet: keep the total
+        return httpx.Response(200, json={"usageItems": [
+            model_row("GPT-6.2 Sol", 4.0, tokenInput=3_000_000_000, tokenOutput=120, tokenImageInput=10,
+                      tokenCacheRead=80, tokenCacheWrite=20),
+            model_row("Claude Opus 5.6", 3.0, tokenInput=300, tokenOutput=50)]})
+
+    def run():
+        return sync_usage(session, "copilot", date(2026, 11, 1),
+                          httpx.Client(transport=httpx.MockTransport(handler)))
+
+    def spend():
+        out = {}
+        for e, c in session.query(UsageEvent, EventCost).join(EventCost, EventCost.event_id == UsageEvent.id):
+            out[(e.day.day, e.model)] = out.get((e.day.day, e.model), 0) + c.total_cost_usd
+        return out
+
+    assert run().accepted == 1 and spend() == {(1, "copilot ai credits"): 5.0}
+
+    # The report becomes available: the day already stored as a total keeps it, new days are split.
+    by_model["available"] = True
+    clock["today"] = date(2026, 11, 4)
+    run()
+    assert asked == [(2026, 11, 2), (2026, 11, 3)]
+    expected = {(1, "copilot ai credits"): 5.0, (2, "gpt-6.2 sol"): 4.0, (2, "claude opus 5.6"): 3.0,
+                (3, "copilot ai credits"): 2.0}
+    assert spend() == expected
+    sol = session.query(UsageEvent).filter(UsageEvent.model == "gpt-6.2 sol").order_by(UsageEvent.id).all()
+    assert sum(e.input_tokens for e in sol) == 3_000_000_010 and len(sol) == 2  # more than one row can hold
+    assert (sol[0].cached_input_tokens, sol[0].cache_write_tokens, sol[0].output_tokens) == (80, 20, 120)
+    assert sol[0].operation == "ai_credits"
+
+    # Losing the report again must not bring the total back for a day that was split.
+    by_model["available"] = False
+    run()
+    assert spend() == expected
 
 
 def test_usage_sync_requires_configuration(session, monkeypatch):

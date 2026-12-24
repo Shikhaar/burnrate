@@ -7,8 +7,9 @@
 # Matching: exact model id, or a dated snapshot / alias of it
 # (e.g. "gpt-4o-2024-08-06" -> "gpt-4o", "claude-sonnet-4-5-20250929" -> "claude-sonnet-4-5").
 #
-# Last checked against each provider's published pricing on 2026-11-13. Where a provider changed a
-# price without a published date, the new version is dated 2026-11-13 (the day it was verified).
+# Last checked against each provider's published pricing on 2026-12-24. Where a provider changed a
+# price without a published date, the new version is dated the day it was verified (2026-11-13).
+# `burnrate check-prices` compares this list with the community-maintained genai-prices data.
 # Simplifications, since the engine prices every request at one flat rate per token class:
 #   - cache_write is the shortest cache tier (Anthropic 5-minute, OpenAI 30-minute write).
 #   - Long-prompt surcharges are not modelled: Claude Haiku 5.5 is listed at its <=100k-token
@@ -20,13 +21,18 @@ defaults:
 
 models:
   openai:
+    gpt-6.3-astra:           { input: 8.00,  output: 40.00, cached_input: 0.40,  cache_write: 10.00 }
+    gpt-6.2-astra:           { input: 8.00,  output: 40.00, cached_input: 0.40,  cache_write: 10.00 }
+    gpt-6.2-sol:             { input: 2.00,  output: 10.00, cached_input: 0.10,  cache_write: 2.50 }
     gpt-6-astra:             { input: 10.00, output: 50.00, cached_input: 1.00,  cache_write: 12.50 }
     gpt-6.1-sol:             { input: 2.00,  output: 10.00, cached_input: 0.10,  cache_write: 2.50 }
     gpt-6.1-terra:           { input: 1.00,  output: 5.00,  cached_input: 0.05,  cache_write: 1.25 }
     gpt-6-sol:               { input: 2.00,  output: 10.00, cached_input: 0.20,  cache_write: 2.50 }
     gpt-6-luna:              { input: 0.10,  output: 0.50,  cached_input: 0.01,  cache_write: 0.125 }
-    # gpt-5.6-sol is on promotional pricing until 2026-11-30; OpenAI hasn't published the price after.
-    gpt-5.6-sol:             { input: 4.00,  output: 20.00, cached_input: 0.40,  cache_write: 5.00 }
+    # gpt-5.6-sol was on promotional pricing until 2026-11-30.
+    gpt-5.6-sol:
+      - { input: 4.00, output: 20.00, cached_input: 0.40, cache_write: 5.00 }
+      - { input: 5.00, output: 30.00, cached_input: 0.50, cache_write: 6.25, effective_from: "2026-12-01" }
     gpt-5.6-terra:           { input: 2.00,  output: 12.00, cached_input: 0.20,  cache_write: 2.50 }
     gpt-5.6-luna:            { input: 0.20,  output: 1.20,  cached_input: 0.02,  cache_write: 0.25 }
     gpt-5.5:                 { input: 5.00,  output: 30.00, cached_input: 0.50 }
@@ -59,6 +65,7 @@ models:
     claude-mythos-5-1:       { input: 10.00, output: 50.00, cached_input: 0.25, cache_write: 12.50 }
     claude-fable-5:          { input: 10.00, output: 50.00, cached_input: 1.00, cache_write: 12.50 }
     claude-mythos-5:         { input: 10.00, output: 50.00, cached_input: 1.00, cache_write: 12.50 }
+    claude-opus-5-6:         { input: 4.00,  output: 20.00, cached_input: 0.20, cache_write: 5.00 }
     claude-opus-5-5:         { input: 4.00,  output: 20.00, cached_input: 0.20, cache_write: 5.00 }
     claude-opus-5:           { input: 5.00,  output: 25.00, cached_input: 0.50, cache_write: 6.25 }
     claude-opus-4-8:         { input: 5.00,  output: 25.00, cached_input: 0.50, cache_write: 6.25 }
@@ -67,6 +74,7 @@ models:
     claude-opus-4-5:         { input: 5.00,  output: 25.00, cached_input: 0.50, cache_write: 6.25 }
     claude-opus-4-1:         { input: 15.00, output: 75.00, cached_input: 1.50, cache_write: 18.75 }
     claude-opus-4:           { input: 15.00, output: 75.00, cached_input: 1.50, cache_write: 18.75 }
+    claude-sonnet-5-6:       { input: 2.00,  output: 10.00, cached_input: 0.10, cache_write: 2.50 }
     claude-sonnet-5-5:       { input: 2.00,  output: 10.00, cached_input: 0.10, cache_write: 2.50 }
     claude-sonnet-5:         { input: 2.00,  output: 10.00, cached_input: 0.20, cache_write: 2.50 }
     claude-sonnet-4-6:       { input: 3.00,  output: 15.00, cached_input: 0.30, cache_write: 3.75 }
@@ -76,14 +84,24 @@ models:
     claude-haiku-4-5:        { input: 1.00,  output: 5.00,  cached_input: 0.10, cache_write: 1.25 }
     claude-3-5-haiku:        { input: 0.80,  output: 4.00,  cached_input: 0.08, cache_write: 1.00 }  # retired
   google:
-    # Gemini 4 Carbon and Argon double in price on 2026-12-01; 3.8 and 3.6 Flash on 2027-01-01.
+    # Gemini 4 Carbon and Argon doubled in price on 2026-12-01; 3.8 and 3.6 Flash do on 2027-01-01.
+    # Argon requests are routed to Carbon, at Carbon's rates, from 2026-12-15.
+    # From 2027-01-12 cache writes on Gemini 4 models cost 1.25x input (free of surcharge before).
     gemini-4-carbon:
       - { input: 2.00, output: 10.00, cached_input: 0.10 }
       - { input: 4.00, output: 20.00, cached_input: 0.20, effective_from: "2026-12-01" }
+      - { input: 4.00, output: 20.00, cached_input: 0.20, cache_write: 5.00, effective_from: "2027-01-12" }
+    gemini-4-neon:
+      - { input: 3.00, output: 15.00, cached_input: 0.15 }
+      - { input: 3.00, output: 15.00, cached_input: 0.15, cache_write: 3.75, effective_from: "2027-01-12" }
     gemini-4-argon:
       - { input: 2.00, output: 10.00, cached_input: 0.10 }
       - { input: 4.00, output: 20.00, cached_input: 0.20, effective_from: "2026-12-01" }
-    gemini-4-hydrogen:       { input: 1.50, output: 7.50,  cached_input: 0.075 }
+      - { input: 4.00, output: 20.00, cached_input: 0.20, cache_write: 5.00, effective_from: "2027-01-12" }
+    gemini-helium:           { input: 1.50, output: 7.50,  cached_input: 0.075 }
+    gemini-4-hydrogen:
+      - { input: 1.50, output: 7.50, cached_input: 0.075 }
+      - { input: 1.50, output: 7.50, cached_input: 0.075, cache_write: 1.875, effective_from: "2027-01-12" }
     gemini-3.8-flash:
       - { input: 0.75, output: 3.75, cached_input: 0.075 }
       - { input: 1.50, output: 7.50, cached_input: 0.15, effective_from: "2027-01-01" }

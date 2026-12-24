@@ -1,4 +1,4 @@
-"""Built-in alert timer: evaluate budgets and anomalies every N minutes inside the API process.
+"""Built-in alert timer: evaluate budgets, anomalies and runaway runs every N minutes inside the API process.
 
 Several API replicas may each run it; that's safe because alert evaluation is deduplicated in the
 database (each condition fires once) and delivery skips alerts already sent.

@@ -59,12 +59,25 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("file", type=Path, nargs="?")
     p.add_argument("--since", type=date.fromisoformat)
 
-    c = sub.add_parser("sync", help="Pull billed costs (openai, anthropic), coding-tool usage (cursor, copilot) "
-                                    "or calls logged in an LLM gateway (litellm, langfuse)")
-    c.add_argument("provider", choices=["openai", "anthropic", "cursor", "copilot", "litellm", "langfuse", "all"])
+    sub.add_parser("check-prices", help="Compare the price list with genai-prices (downloads public data, changes "
+                                        "nothing)")
+
+    f = sub.add_parser("export-focus", help="Write usage and list cost as a FOCUS 1.5 CSV for FinOps tools")
+    f.add_argument("--days", type=int, default=30)
+    f.add_argument("--out", type=Path, help="File to write (default: print to the terminal)")
+    f.add_argument("--include", action="append", choices=["customer", "user"], default=[],
+                   help="Also tag rows with the customer or user, which identify people; repeat for both")
+    f.add_argument("--estimate-as-billed", action="store_true",
+                   help="Put the estimate in BilledCost and EffectiveCost too (not standard; double counts if the "
+                        "provider's own bill is loaded as well)")
+
+    c = sub.add_parser("sync", help="Pull billed costs (openai, anthropic, google), coding-tool usage (cursor, "
+                                    "copilot) or calls logged in an LLM gateway (litellm, langfuse)")
+    c.add_argument("provider", choices=["openai", "anthropic", "google", "cursor", "copilot", "litellm", "langfuse",
+                                        "all"])
     c.add_argument("--days", type=int, default=31)
 
-    sub.add_parser("alerts", help="Evaluate budgets/anomalies and send new alerts to the webhook")
+    sub.add_parser("alerts", help="Evaluate budgets, anomalies and runaway runs, and send new alerts to the webhook")
 
     args = parser.parse_args(argv)
     if args.cmd == "generate-secret-key":  # needs no database
@@ -141,6 +154,19 @@ def main(argv: list[str] | None = None) -> int:
             added = sync_registry(session, args.file) if args.file else 0
             n = reprice(session, since=args.since)
             print(f"Added {added} price entries; repriced {n:,} events.")
+        elif args.cmd == "check-prices":
+            return _check_prices(session)
+        elif args.cmd == "export-focus":
+            from burnrate.services import focus
+            from burnrate.services.analytics import Window
+
+            rows = focus.rows(session, Window.last(args.days), args.include, args.estimate_as_billed)
+            if args.out:
+                with args.out.open("w", newline="", encoding="utf-8") as out:
+                    n = focus.write_csv(out, rows)
+                print(f"Wrote {n:,} FOCUS {focus.FOCUS_VERSION} rows to {args.out}.")
+            else:
+                focus.write_csv(sys.stdout, rows)
         elif args.cmd == "alerts":
             from burnrate.services.alerts import evaluate
 
@@ -150,13 +176,20 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{len(fired)} new alert(s).")
         elif args.cmd == "sync":
             from burnrate.config import get_settings
-            from burnrate.connectors import FETCHERS, USAGE_PROVIDERS, sync_billing, sync_langfuse_scores, sync_usage
+            from burnrate.connectors import (
+                FETCHERS,
+                USAGE_PROVIDERS,
+                billing_configured,
+                sync_billing,
+                sync_langfuse_scores,
+                sync_usage,
+            )
 
             start = datetime.now(UTC).date() - timedelta(days=args.days)
             if args.provider == "all":
                 # "all" covers whatever is configured, so a missing key skips that provider.
                 s = get_settings()
-                configured = {"openai": s.openai_admin_key, "anthropic": s.anthropic_admin_key,
+                configured = {**{p: billing_configured(p) for p in FETCHERS},
                               "cursor": s.cursor_admin_key, "copilot": s.github_token and s.github_org,
                               "litellm": s.litellm_url and s.litellm_api_key,
                               "langfuse": s.langfuse_public_key and s.langfuse_secret_key}
@@ -174,7 +207,25 @@ def main(argv: list[str] | None = None) -> int:
                         print(f"langfuse: imported {sc.accepted} trace scores ({sc.duplicates} already present)")
                 else:
                     rows = sync_billing(session, name, start)
-                    print(f"{name}: upserted {rows} billed-cost rows")
+                    print(f"{name}: stored {rows} billed-cost rows")
+                    if name == "google" and not rows:
+                        print("google: no charges found. BURNRATE_GOOGLE_BILLING_SERVICES must list service names "
+                              "exactly as your bill shows them.", file=sys.stderr)
+    return 0
+
+
+def _check_prices(session) -> int:
+    from burnrate.models import PriceEntry
+    from burnrate.services import price_check
+
+    result = price_check.compare(list(session.scalars(select(PriceEntry))), price_check.fetch(),
+                                 datetime.now(UTC).date())
+    for d in result["differences"]:
+        print(f"{d['provider']}/{d['model']}: {d['rate']} is ${d['burnrate']:g} here, ${d['genai_prices']:g} in "
+              "genai-prices")
+    print(f"Compared {result['compared']} models: {len(result['differences'])} different rates. "
+          f"{result['unmatched']} models aren't in genai-prices. Check the provider's pricing page before changing a "
+          "price.")
     return 0
 
 

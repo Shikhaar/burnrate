@@ -6,27 +6,43 @@ not by how clever the rule is.
 
 from __future__ import annotations
 
-from sqlalchemy import func
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from burnrate.models import EventCost, UsageEvent
 from burnrate.pricing import MTOK, PriceBook, snapshot_of
+from burnrate.services import outcomes
 from burnrate.services.analytics import Window, _base, _in
 
 WINDOW_DAYS = 30
 MONTH_FACTOR = 30 / WINDOW_DAYS
 
-# Same-provider cheaper tier to suggest for light workloads.
-DOWNGRADES = {
-    ("openai", "gpt-5"): "gpt-5-mini",
-    ("openai", "gpt-4.1"): "gpt-4.1-mini",
-    ("openai", "gpt-4o"): "gpt-4o-mini",
-    ("openai", "o3"): "o4-mini",
-    ("anthropic", "claude-opus-4-5"): "claude-haiku-4-5",
-    ("anthropic", "claude-opus-4-1"): "claude-haiku-4-5",
-    ("anthropic", "claude-sonnet-4-5"): "claude-haiku-4-5",
-    ("anthropic", "claude-sonnet-4"): "claude-haiku-4-5",
-    ("google", "gemini-2.5-pro"): "gemini-2.5-flash",
+# Each provider's current small model, and the larger models whose light traffic is worth testing on it.
+# Targets must still be sold: suggesting a move to a retired model helps nobody.
+SMALL_MODEL = {
+    "openai": "gpt-6-luna",
+    "anthropic": "claude-haiku-5-5",
+    "google": "gemini-3.5-flash-lite",
+    "mistral": "mistral-small-2603",
+}
+LARGE_MODELS = {
+    "openai": (
+        "gpt-6.3-astra", "gpt-6.2-astra", "gpt-6-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-sol", "gpt-6.1-terra",
+        "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.5", "gpt-5.4", "gpt-5.2", "gpt-5.1", "gpt-5", "gpt-4.1", "gpt-4o",
+        "o3",
+    ),
+    "anthropic": (
+        "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5",
+        "claude-opus-5-6", "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7",
+        "claude-opus-4-6", "claude-opus-4-5", "claude-opus-4-1", "claude-opus-4",
+        "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-sonnet-5", "claude-sonnet-4-6", "claude-sonnet-4-5",
+        "claude-sonnet-4",
+    ),
+    "google": (
+        "gemini-4-carbon", "gemini-4-neon", "gemini-4-argon", "gemini-helium", "gemini-4-hydrogen",
+        "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.1-pro-preview", "gemini-2.5-pro",
+    ),
+    "mistral": ("mistral-large", "mistral-large-4"),
 }
 LIGHT_INPUT_TOKENS = 2_000
 LIGHT_OUTPUT_TOKENS = 400
@@ -34,6 +50,10 @@ CACHE_MIN_AVG_INPUT = 4_000
 CACHE_MAX_HIT_RATIO = 0.15
 ASSUMED_CACHEABLE_SHARE = 0.5
 MIN_SAVINGS_USD = 10.0
+# Checking a routing tip against scored runs: how many each model needs, and how much worse the small
+# model's success rate may be (at the pessimistic end of its 95% range) and still count as "as good".
+MIN_JUDGED_RUNS = 30
+ACCEPTED_DROP = 0.05
 
 
 def _workloads(session: Session, w: Window):
@@ -57,6 +77,40 @@ def _workloads(session: Session, w: Window):
     ).all()
 
 
+def _evidence(session: Session, w: Window, project: str, feature: str | None, large: str, small: str) -> dict:
+    """What this workload's own scored runs say about moving it from `large` to `small`.
+
+    Runs are compared as two groups, not task by task, so a fair test sends both models similar work.
+    """
+    v = outcomes.verdicts()
+    runs = (
+        _in(select(UsageEvent.trace_id, UsageEvent.model).distinct(), w)
+        .where(UsageEvent.project == project, UsageEvent.feature == feature, UsageEvent.trace_id.is_not(None))
+        .subquery()
+    )
+    by_trace: dict[str, tuple[set[bool], int]] = {}
+    for trace_id, model, success in session.execute(
+        select(runs.c.trace_id, runs.c.model, v.c.success).join(v, v.c.trace_id == runs.c.trace_id)
+    ):
+        side = False if model == large else True if snapshot_of(model, small) else None
+        if side is not None:
+            by_trace.setdefault(trace_id, (set(), int(success)))[0].add(side)
+    counts = {False: [0, 0], True: [0, 0]}  # [succeeded, judged]
+    for sides, success in by_trace.values():
+        if len(sides) == 1:  # a run that used both models says nothing about either
+            side = counts[next(iter(sides))]
+            side[0] += success
+            side[1] += 1
+    (big_ok, big_n), (small_ok, small_n) = counts[False], counts[True]
+    out = {"status": "untested", "large_runs": big_n, "small_runs": small_n, "needed_runs": MIN_JUDGED_RUNS,
+           "large_success_rate": round(big_ok / big_n, 4) if big_n else None,
+           "small_success_rate": round(small_ok / small_n, 4) if small_n else None}
+    if big_n >= MIN_JUDGED_RUNS and small_n >= MIN_JUDGED_RUNS:
+        low, high = outcomes.rate_difference((big_ok, big_n), (small_ok, small_n))
+        out["status"] = "supported" if low >= -ACCEPTED_DROP else "contradicted" if high < 0 else "inconclusive"
+    return out
+
+
 def generate(session: Session) -> list[dict]:
     w = Window.last(WINDOW_DAYS)
     book = PriceBook.from_session(session)
@@ -69,16 +123,20 @@ def generate(session: Session) -> list[dict]:
         avg_out = outp / n
 
         # 1) Premium model on light requests -> cheaper tier.
-        base_model = next((m for (p, m) in DOWNGRADES if p == provider and snapshot_of(model, m)), None)
-        if base_model and avg_in <= LIGHT_INPUT_TOKENS and avg_out <= LIGHT_OUTPUT_TOKENS:
-            target = DOWNGRADES[(provider, base_model)]
+        is_large = any(snapshot_of(model, m) for m in LARGE_MODELS.get(provider, ()))
+        if is_large and avg_in <= LIGHT_INPUT_TOKENS and avg_out <= LIGHT_OUTPUT_TOKENS:
+            target = SMALL_MODEL[provider]
             tp = book.resolve(provider, target, w.end)
             if tp:
-                cached_rate = tp.cached_input_per_mtok or tp.input_per_mtok
-                alt = (inp * tp.input_per_mtok + cached * cached_rate + written * tp.input_per_mtok
+                cached_rate = tp.input_per_mtok if tp.cached_input_per_mtok is None else tp.cached_input_per_mtok
+                write_rate = tp.input_per_mtok if tp.cache_write_per_mtok is None else tp.cache_write_per_mtok
+                alt = (inp * tp.input_per_mtok + cached * cached_rate + written * write_rate
                        + outp * tp.output_per_mtok) / MTOK
                 savings = (cost - alt) * MONTH_FACTOR
-                if savings >= MIN_SAVINGS_USD:
+                evidence = (_evidence(session, w, project, feature, model, target)
+                            if savings >= MIN_SAVINGS_USD else None)
+                # Don't recommend what the user's own scores show does worse.
+                if evidence and evidence["status"] != "contradicted":
                     out.append({
                         "id": f"downgrade:{provider}:{model}:{scope}",
                         "kind": "model_downgrade",
@@ -88,6 +146,7 @@ def generate(session: Session) -> list[dict]:
                                   f"A/B test {target} on it.",
                         "estimated_monthly_savings_usd": round(savings, 2),
                         "scope": scope,
+                        "evidence": evidence,
                     })
 
         # 2) Long, repeated prompts with little caching -> prompt caching.

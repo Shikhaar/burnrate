@@ -129,7 +129,16 @@ export interface TraceRow {
   link: string | null;
 }
 
-export interface TraceWorkflow {
+/** Runs a score has judged, and what one success costs once the failed ones are paid for too. */
+export interface Outcome {
+  judged_traces: number;
+  /** 0..1; null when no run has been judged */
+  success_rate: number | null;
+  /** null when nothing succeeded, or nothing was judged */
+  cost_per_success_usd: number | null;
+}
+
+export interface TraceWorkflow extends Outcome {
   name: string;
   traces: number;
   cost_usd: number;
@@ -141,7 +150,7 @@ export interface TraceWorkflow {
 
 export interface TracesPage {
   window: { start: string; end: string; days: number };
-  summary: { traces: number; cost_usd: number; avg_cost_usd: number; avg_calls: number };
+  summary: { traces: number; cost_usd: number; avg_cost_usd: number; avg_calls: number } & Outcome;
   workflows: TraceWorkflow[];
   total: number;
   items: TraceRow[];
@@ -244,6 +253,25 @@ export interface Forecast {
 
 export type ReconciliationStatus = "ok" | "investigate" | "no_billing_data";
 
+export type TokenType = "input" | "cached_input" | "cache_write" | "output" | "not_split";
+
+export interface BillComparison {
+  estimated_usd: number;
+  billed_usd: number;
+  delta_usd: number;
+}
+
+/** Where a provider's gap comes from. Covers only the days whose bill names the models. */
+export interface ReconciliationDetail {
+  days: number;
+  models: (BillComparison & { model: string })[];
+  token_types: (BillComparison & { token_type: TokenType })[];
+  /** Charges that aren't for tokens, so have no estimate: web search, storage, grounding. */
+  other_charges_usd: number;
+  other_charges: { name: string; billed_usd: number }[];
+  api_keys: { api_key_id: string; billed_usd: number }[];
+}
+
 export interface ReconciliationItem {
   provider: string;
   /** numeric fields are null when status is "no_billing_data" */
@@ -252,6 +280,7 @@ export interface ReconciliationItem {
   delta_usd: number | null;
   delta_pct: number | null;
   status: ReconciliationStatus;
+  detail: ReconciliationDetail | null;
 }
 
 export interface ReconciliationDaily {
@@ -297,6 +326,16 @@ export interface BudgetCreate {
   alert_threshold: number;
 }
 
+/** What the runs you scored say about a model-routing tip. */
+export interface RoutingEvidence {
+  status: "supported" | "inconclusive" | "untested";
+  large_runs: number;
+  small_runs: number;
+  needed_runs: number;
+  large_success_rate: number | null;
+  small_success_rate: number | null;
+}
+
 export interface Insight {
   id: string | number;
   kind: string;
@@ -305,6 +344,8 @@ export interface Insight {
   estimated_monthly_savings_usd: number;
   /** Contract leaves the shape open: usually a string like "project:search" or an object. */
   scope: string | Record<string, unknown> | null;
+  /** Only on model-routing tips. */
+  evidence?: RoutingEvidence;
 }
 
 export interface InsightsResponse {
@@ -323,7 +364,7 @@ export interface PriceEntry {
 
 export interface Alert {
   id: string | number;
-  kind: "budget" | "anomaly" | string;
+  kind: "budget" | "anomaly" | "runaway" | string;
   severity: string;
   title: string;
   detail: string;
@@ -383,7 +424,7 @@ export function redirectToLogin() {
   window.location.assign(`/login?next=${encodeURIComponent(next)}`);
 }
 
-export async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function send(path: string, init?: RequestInit): Promise<Response> {
   const url = `${API_URL}${path}`;
   let res: Response;
   try {
@@ -412,6 +453,11 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
     }
     throw new ApiError(`${res.status} ${detail}`.trim(), res.status, url);
   }
+  return res;
+}
+
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await send(path, init);
   if (res.status === 204) return undefined as T;
   const text = await res.text();
   return (text ? JSON.parse(text) : undefined) as T;
@@ -481,6 +527,18 @@ export const useAlerts = (days: number) => useApi<AlertsResponse>(paths.alerts(d
 export const useTraces = (q: TracesQuery) => useApi<TracesPage>(paths.traces(q));
 export const useTrace = (id: string | null) => useApi<TraceDetail>(id ? paths.trace(id) : null);
 export const evaluateAlerts = () => request<{ fired: number }>("/api/alerts/evaluate", { method: "POST" });
+
+/** Usage and list cost as a FOCUS CSV, saved by the browser. */
+export async function downloadFocus(days: number): Promise<void> {
+  const res = await send(buildPath("/api/export/focus", { days }), { headers: { Accept: "text/csv" } });
+  const href = URL.createObjectURL(await res.blob());
+  const link = document.createElement("a");
+  link.href = href;
+  link.download = `burnrate-focus-last-${days}-days.csv`;
+  link.click();
+  // Some browsers read the file only after the click handler returns.
+  setTimeout(() => URL.revokeObjectURL(href), 10_000);
+}
 
 export const createBudget = (body: BudgetCreate) =>
   request<Budget>(paths.budgets(), { method: "POST", body: JSON.stringify(body) });

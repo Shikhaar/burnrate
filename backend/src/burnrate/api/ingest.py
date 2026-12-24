@@ -1,11 +1,13 @@
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from burnrate.config import get_settings
 from burnrate.db import get_session
 from burnrate.metrics import EVENTS_INGESTED
-from burnrate.otel import metrics_to_events, spans_to_events
-from burnrate.schemas import EventBatchIn, IngestResult, ScoreBatchIn
+from burnrate.models import UsageEvent
+from burnrate.otel import AGENT_OPERATION, logs_to_events, metrics_to_events, spans_to_events
+from burnrate.schemas import EventBatchIn, EventIn, IngestError, IngestResult, ScoreBatchIn
 from burnrate.security import require_ingest_key
 from burnrate.services.ingest import ingest_events
 from burnrate.services.traces import ingest_scores
@@ -31,19 +33,29 @@ def post_scores(batch: ScoreBatchIn, session: Session = Depends(get_session)) ->
 
 @router.post("/otlp/v1/traces", response_model=IngestResult, status_code=status.HTTP_202_ACCEPTED)
 def post_otlp_traces(payload: dict, session: Session = Depends(get_session)) -> IngestResult:
-    """OTLP/HTTP JSON receiver. Spans carrying OpenTelemetry GenAI attributes become usage events."""
-    events, errors = spans_to_events(payload)
-    result = ingest_events(session, events) if events else IngestResult(accepted=0, duplicates=0, rejected=0)
-    result.rejected = len(errors)
-    result.errors = errors
-    EVENTS_INGESTED.labels("rejected").inc(len(errors))
-    return result
+    """OTLP/HTTP JSON receiver. Model-call spans with OpenTelemetry GenAI attributes become usage events."""
+
+    def counted_traces(trace_ids: set[str]) -> set[str]:
+        return set(session.scalars(
+            select(UsageEvent.trace_id).distinct()
+            .where(UsageEvent.trace_id.in_(trace_ids), UsageEvent.operation != AGENT_OPERATION)))
+
+    return _ingest_otlp(session, *spans_to_events(payload, counted_traces))
 
 
 @router.post("/otlp/v1/metrics", response_model=IngestResult, status_code=status.HTTP_202_ACCEPTED)
 def post_otlp_metrics(payload: dict, session: Session = Depends(get_session)) -> IngestResult:
     """OTLP/HTTP JSON metrics receiver for coding agents (Claude Code `claude_code.*` counters)."""
-    events, errors = metrics_to_events(payload)
+    return _ingest_otlp(session, *metrics_to_events(payload))
+
+
+@router.post("/otlp/v1/logs", response_model=IngestResult, status_code=status.HTTP_202_ACCEPTED)
+def post_otlp_logs(payload: dict, session: Session = Depends(get_session)) -> IngestResult:
+    """OTLP/HTTP JSON logs receiver for coding agents: OpenAI Codex and Gemini CLI response events."""
+    return _ingest_otlp(session, *logs_to_events(payload))
+
+
+def _ingest_otlp(session: Session, events: list[EventIn], errors: list[IngestError]) -> IngestResult:
     result = ingest_events(session, events) if events else IngestResult(accepted=0, duplicates=0, rejected=0)
     result.rejected = len(errors)
     result.errors = errors
