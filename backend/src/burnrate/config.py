@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     # Encrypts the Slack link and Jira token saved from Settings. Keep it out of the database and its backups.
     # Generate with `burnrate generate-secret-key`; rotate with "<new>,<old>".
     secret_key: str = ""
+    # Set by `burnrate local`: the data is this person's own coding-tool usage, shown on this computer only.
+    local_view: bool = False
     # The API checks budgets and anomalies on its own every N minutes and posts new alerts. 0 = off (use cron).
     alert_interval_minutes: int = 15
 
@@ -52,6 +54,10 @@ class Settings(BaseSettings):
     # Token for an org owner or billing manager; reads the org's billing usage report.
     github_token: str = ""
     github_org: str = ""
+
+    # OpenRouter: a management key, which reads the activity report and can't make model calls (`burnrate sync
+    # openrouter`).
+    openrouter_key: str = ""
 
     # LLM gateways / tracing tools your apps already log to (see `burnrate sync litellm|langfuse`).
     # LiteLLM: proxy URL and a key that can read spend logs (a proxy_admin_viewer user's key is read-only).

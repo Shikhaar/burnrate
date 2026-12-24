@@ -4,7 +4,7 @@ import clsx from "clsx";
 import { AlertTriangle, ArrowDownRight, ArrowUpRight, Inbox, Minus, RefreshCw, WifiOff } from "lucide-react";
 import { useRef, type KeyboardEvent, type ReactNode } from "react";
 import type { SWRResponse } from "swr";
-import { API_URL, type ApiError } from "@/lib/api";
+import { API_NAME, type ApiError } from "@/lib/api";
 import { pct } from "@/lib/format";
 
 /* ---------------- Layout primitives ---------------- */
@@ -60,7 +60,7 @@ export function CardBody({ className, children }: { className?: string; children
 
 /* ---------------- Badges & deltas ---------------- */
 
-type Tone = "neutral" | "ok" | "warn" | "bad" | "accent";
+export type Tone = "neutral" | "ok" | "warn" | "bad" | "accent";
 
 const toneClass: Record<Tone, string> = {
   neutral: "bg-surface-2 text-fg-2 ring-border",
@@ -285,7 +285,7 @@ export function ErrorState({ error, onRetry, compact = false }: { error: ApiErro
         <p className="text-sm font-medium text-fg">
           {unreachable ? (
             <>
-              Can&apos;t reach the Burnrate API at <code className="font-mono text-[13px] text-accent">{API_URL}</code>
+              Can&apos;t reach the Burnrate API at <code className="font-mono text-[13px] text-accent">{API_NAME}</code>
             </>
           ) : (
             "Something went wrong loading this data"

@@ -68,6 +68,7 @@ def _workloads(session: Session, w: Window):
             func.sum(UsageEvent.cached_input_tokens),
             func.sum(UsageEvent.cache_write_tokens),
             func.sum(UsageEvent.output_tokens),
+            func.sum(UsageEvent.cache_write_1h_tokens),
             func.sum(EventCost.total_cost_usd),
         ),
         w,
@@ -116,7 +117,7 @@ def generate(session: Session) -> list[dict]:
     book = PriceBook.from_session(session)
     out: list[dict] = []
 
-    for provider, model, project, feature, n, inp, cached, written, outp, cost in _workloads(session, w):
+    for provider, model, project, feature, n, inp, cached, written, outp, long_written, cost in _workloads(session, w):
         inp, cached, written, outp, cost = int(inp), int(cached), int(written), int(outp), float(cost)
         scope = f"{project}/{feature or '*'}"
         avg_in = (inp + cached + written) / n
@@ -128,11 +129,7 @@ def generate(session: Session) -> list[dict]:
             target = SMALL_MODEL[provider]
             tp = book.resolve(provider, target, w.end)
             if tp:
-                cached_rate = tp.input_per_mtok if tp.cached_input_per_mtok is None else tp.cached_input_per_mtok
-                write_rate = tp.input_per_mtok if tp.cache_write_per_mtok is None else tp.cache_write_per_mtok
-                alt = (inp * tp.input_per_mtok + cached * cached_rate + written * write_rate
-                       + outp * tp.output_per_mtok) / MTOK
-                savings = (cost - alt) * MONTH_FACTOR
+                savings = (cost - tp.cost(inp, cached, written, outp, int(long_written))) * MONTH_FACTOR
                 evidence = (_evidence(session, w, project, feature, model, target)
                             if savings >= MIN_SAVINGS_USD else None)
                 # Don't recommend what the user's own scores show does worse.
@@ -146,6 +143,8 @@ def generate(session: Session) -> list[dict]:
                                   f"A/B test {target} on it.",
                         "estimated_monthly_savings_usd": round(savings, 2),
                         "scope": scope,
+                        "project": project,
+                        "feature": feature,
                         "evidence": evidence,
                     })
 
@@ -166,6 +165,8 @@ def generate(session: Session) -> list[dict]:
                               f"tools, retrieved docs) cuts that input cost by ~90%.",
                     "estimated_monthly_savings_usd": round(savings, 2),
                     "scope": scope,
+                    "project": project,
+                    "feature": feature,
                 })
 
     # 3) Money burned on failed calls.
@@ -187,6 +188,8 @@ def generate(session: Session) -> list[dict]:
                           f"cap retries with backoff, and validate inputs before calling the model.",
                 "estimated_monthly_savings_usd": round(savings, 2),
                 "scope": scope,
+                "project": project,
+                "feature": feature,
             })
 
     out.sort(key=lambda i: i["estimated_monthly_savings_usd"], reverse=True)

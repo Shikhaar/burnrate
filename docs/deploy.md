@@ -48,6 +48,7 @@ state lives in Postgres.
 | `BURNRATE_GOOGLE_BILLING_LOCATION` / `BURNRATE_GOOGLE_BILLING_SERVICES` | The dataset's location, unless it is US or EU; and which services on the bill to count (default `Vertex AI, Gemini API`) |
 | `BURNRATE_CURSOR_ADMIN_KEY` | Cursor team admin API key; `burnrate sync cursor` imports per-request usage. Full admin key |
 | `BURNRATE_GITHUB_TOKEN` / `BURNRATE_GITHUB_ORG` | Token of an org owner or billing manager, and the org; `burnrate sync copilot` imports Copilot spend |
+| `BURNRATE_OPENROUTER_KEY` | OpenRouter management key, read-only is enough; `burnrate sync openrouter` imports daily spend per model and API key |
 | `BURNRATE_LITELLM_URL` / `BURNRATE_LITELLM_API_KEY` | LiteLLM proxy URL and a key that can read spend logs; `burnrate sync litellm` imports its calls |
 | `BURNRATE_TRACE_URL_TEMPLATE` | Link from each trace to where its prompts are, e.g. `https://phoenix.internal/projects/default/traces/{trace_id}`. Langfuse imports link to Langfuse without it |
 | `BURNRATE_LANGFUSE_PUBLIC_KEY` / `BURNRATE_LANGFUSE_SECRET_KEY` / `BURNRATE_LANGFUSE_HOST` | A Langfuse project's API keys, and its host (default `https://cloud.langfuse.com`; US is `https://us.cloud.langfuse.com`; self-hosted needs v4+); `burnrate sync langfuse` imports its generations |
@@ -124,9 +125,14 @@ test message, saving the link only if it arrives. The page shows when alerts wer
 delivered, and the last delivery error if any. A link saved there takes priority over
 `BURNRATE_ALERT_WEBHOOK_URL`.
 
-The API checks budgets, spend spikes and runaway agent runs itself every `BURNRATE_ALERT_INTERVAL_MINUTES`
-(default 15). Keep the interval at 30 minutes or less, because a run counts as still going if it made a
-call in the last 30 minutes.
+The API checks budgets, spend spikes, announced price rises and runaway agent runs itself every
+`BURNRATE_ALERT_INTERVAL_MINUTES` (default 15). Keep the interval at 30 minutes or less, because a run
+counts as still going if it made a call in the last 30 minutes.
+
+A price rise alerts once, up to 30 days before it starts, if your last 30 days of usage would cost at
+least $10 a month more, and that is at least 1% of your total spend. Burnrate only knows the changes in
+its [price list](#price-updates).
+
 Running several API replicas is fine: each condition alerts once, however many check it. Set the
 interval to `0` to turn the timer off and run `burnrate alerts` from cron instead.
 
@@ -136,8 +142,8 @@ the project key and the ticket type. Burnrate checks the login, project and tick
 saving, without creating anything; **Create test ticket** files one on purpose. By default only
 serious alerts (budget exceeded, high-severity spikes) become tickets; you can include warnings too.
 Each alert files at most one ticket, even with several API replicas, and failed attempts are retried
-on later checks (up to 5). Tickets are labelled `burnrate` and `burnrate-budget`, `burnrate-anomaly`
-or `burnrate-runaway`.
+on later checks (up to 5). Tickets are labelled `burnrate` and `burnrate-budget`, `burnrate-anomaly`,
+`burnrate-price_rise` or `burnrate-runaway`.
 
 The token acts as the Jira user who created it, so create a dedicated bot user that can only create
 issues in that project.
@@ -203,17 +209,19 @@ usage reports), but the keys themselves are not read-only:
 | Anthropic admin key | Usage & Cost Analytics API, or the older cost report if the key can't use it | Manage the organization: members, workspaces, API keys |
 | Cursor admin API key | Usage events | Manage team settings such as members' spend limits |
 | GitHub token | Billing usage report | Only what you grant: use a fine-grained token with the least org access the billing usage endpoint accepts (GitHub's docs for that endpoint list it) |
+| OpenRouter management key | Activity report, and the lists of workspaces and API keys | Depends on its access level. A read-only one can change nothing; a read/write one can create and delete API keys. Neither can make model calls |
 | LiteLLM key | `GET /spend/logs/v2` | Depends on its role. Use the key of a `proxy_admin_viewer` user, which can read spend but change nothing; a master key can manage the whole proxy |
 | Langfuse project keys | `GET /api/public/v2/observations`, `GET /api/public/projects` | Read and write everything in that Langfuse project, prompts included. Burnrate asks only for usage, model and metadata fields, never inputs or outputs |
 
-Treat all but a read-only GitHub, LiteLLM viewer or Google service account key like root credentials:
+Treat all but a read-only GitHub or OpenRouter key, a LiteLLM viewer key or a Google service account key like root
+credentials:
 
 - **Keep them off the API service.** The web-facing API never uses them. Run `burnrate sync` as its
   own scheduled job (same image, different command) and give only that job the keys.
 - **Inject them from a secrets manager** (AWS Secrets Manager, Vault, Kubernetes secrets, your
   platform's secret store) as environment variables. Burnrate never writes them to its database.
 - **Skip them if you don't need them.** Without them you lose billing reconciliation and the
-  Cursor, Copilot, LiteLLM and Langfuse imports; SDK, OpenTelemetry and coding-agent ingestion are unaffected.
+  Cursor, Copilot, OpenRouter, LiteLLM and Langfuse imports; SDK, OpenTelemetry and coding-agent ingestion are unaffected.
 - **Rotate them on the provider's side** if one may have leaked; revoking there takes effect at once.
 
 ### Google bills
@@ -272,7 +280,7 @@ Alerts need no scheduler: the API checks on its own (see [Alerts](#alerts)). Run
 coding-tool sync from cron, a platform scheduler, or a Kubernetes CronJob using the API image:
 
 ```
-0 6 * * *     burnrate sync all --days 7   # bills + Cursor/Copilot/LiteLLM/Langfuse usage (configured connectors only)
+0 6 * * *     burnrate sync all --days 7   # bills + Cursor/Copilot/OpenRouter/LiteLLM/Langfuse usage (configured connectors only)
 ```
 
 Give the admin keys only to the `burnrate sync` job, not to the API service (see [Keys and access](#keys-and-access)).
@@ -284,3 +292,6 @@ Edit or extend a registry YAML (new rows with a new `effective_from`, never edit
 ```bash
 burnrate pricing my-prices.yaml --since 2026-10-01   # adds entries and reprices affected events
 ```
+
+A row can have a date in the future. Burnrate then shows what the change will cost on the Forecast page, warns
+about it, and uses the new price from that day.

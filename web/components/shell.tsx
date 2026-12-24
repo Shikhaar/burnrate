@@ -22,10 +22,10 @@ import {
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { API_URL } from "@/lib/api";
+import { API_NAME, API_URL, useMeta } from "@/lib/api";
 import { logout, ROLE_LABEL, useMe, usePermissions } from "@/lib/auth";
 import { RANGE_OPTIONS, useDays } from "@/lib/use-days";
-import { Segmented } from "./ui";
+import { Badge, Segmented } from "./ui";
 
 const NAV = [
   { href: "/", label: "Overview", icon: BarChart3 },
@@ -94,8 +94,26 @@ function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
   );
 }
 
+/** What the numbers are, when they aren't simply spend. The demo names real companies, so it says it is made up. */
+function DataNote() {
+  const { data } = useMeta();
+  if (data?.local) {
+    return (
+      <span title="What your usage would cost at public API prices. On a subscription you pay your plan's price instead.">
+        <Badge>At API prices</Badge>
+      </span>
+    );
+  }
+  if (!data?.demo) return null;
+  return (
+    <span title="All of this data is made up, including the bills">
+      <Badge tone="accent">Example data</Badge>
+    </span>
+  );
+}
+
 function SidebarFooter() {
-  let host = API_URL;
+  let host = API_NAME;
   try {
     host = new URL(API_URL).host;
   } catch {
@@ -105,7 +123,7 @@ function SidebarFooter() {
     <div className="mt-auto space-y-3 border-t border-border pt-3">
       <div className="rounded-lg border border-border bg-surface-2/50 p-3">
         <p className="text-[11px] font-medium uppercase tracking-wide text-subtle">API</p>
-        <p className="mt-0.5 truncate font-mono text-[12px] text-fg-2" title={API_URL}>
+        <p className="mt-0.5 truncate font-mono text-[12px] text-fg-2" title={API_NAME}>
           {host}
         </p>
       </div>
@@ -348,6 +366,7 @@ function Shell({ children }: { children: ReactNode }) {
             <span className="text-subtle">/</span>
             <span className="truncate font-medium text-fg">{currentTitle(pathname)}</span>
           </div>
+          <DataNote />
           <div className="ml-auto flex items-center gap-2">
             <RangePicker />
             <ThemeToggle />

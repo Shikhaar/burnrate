@@ -5,6 +5,7 @@ import { useMemo, useState } from "react";
 import { Area, CartesianGrid, ComposedChart, Line, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { axisProps, gridProps, Legend, TooltipCard, type TooltipRow } from "@/components/charts";
 import { KpiTile } from "@/components/kpi";
+import { PriceChanges } from "@/components/price-changes";
 import { SeverityBadge } from "@/components/severity";
 import {
   Card,
@@ -104,7 +105,13 @@ export default function ForecastPage() {
             icon={<Target className="size-4" aria-hidden />}
             loading={!f}
             value={usdCompact(f?.projected_usd)}
-            sub={f && f.month_to_date_usd ? `${pct(((f.projected_usd - f.month_to_date_usd) / f.month_to_date_usd) * 100)} still to come` : undefined}
+            sub={
+              f?.price_changes_usd
+                ? `Includes ${f.price_changes_usd > 0 ? "+" : ""}${usdCompact(f.price_changes_usd)} from price changes`
+                : f?.month_to_date_usd
+                  ? `${pct(((f.projected_usd - f.month_to_date_usd) / f.month_to_date_usd) * 100)} still to come`
+                  : undefined
+            }
           />
           <KpiTile
             label="90% interval"
@@ -124,6 +131,7 @@ export default function ForecastPage() {
       )}
 
       <ForecastChart query={forecast} />
+      <PriceChanges />
       <AnomaliesTable days={days} />
     </>
   );

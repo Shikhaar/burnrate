@@ -17,6 +17,9 @@ out/
 *.tsbuildinfo
 next-env.d.ts
 
+# Built dashboard, copied into the Python package by `make dashboard`
+backend/src/burnrate/dashboard/
+
 # OS
 .DS_Store
 

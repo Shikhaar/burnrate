@@ -63,7 +63,7 @@ def test_team_limited_user_never_sees_other_teams(client, seeded):
     for path in ("/api/anomalies", "/api/forecast", "/api/insights", "/api/pricing", "/api/budgets"):
         assert client.get(path).status_code == 200, path
     # Views that mix every team's data are off limits.
-    for path in ("/api/reconciliation", "/api/alerts"):
+    for path in ("/api/reconciliation", "/api/reconciliation/findings", "/api/reconciliation/report", "/api/alerts"):
         assert client.get(path).status_code == 403, path
     assert client.post("/api/alerts/evaluate", headers=CSRF).status_code == 403
     # Budgets: only for their own team.

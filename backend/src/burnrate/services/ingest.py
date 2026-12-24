@@ -13,8 +13,8 @@ from burnrate.schemas import EventIn, IngestResult
 # Columns the pricing engine needs, returned straight from the INSERT so we never re-read rows.
 _PRICED_COLUMNS = (
     UsageEvent.id, UsageEvent.day, UsageEvent.provider, UsageEvent.model, UsageEvent.input_tokens,
-    UsageEvent.cached_input_tokens, UsageEvent.cache_write_tokens, UsageEvent.output_tokens,
-    UsageEvent.provider_reported_cost_usd,
+    UsageEvent.cached_input_tokens, UsageEvent.cache_write_tokens, UsageEvent.cache_write_1h_tokens,
+    UsageEvent.output_tokens, UsageEvent.provider_reported_cost_usd,
 )
 
 

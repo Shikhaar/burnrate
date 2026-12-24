@@ -23,6 +23,7 @@ const PROVIDER_SLOT: Record<string, number> = {
   // AI coding tools imported by the usage connectors
   cursor: 8,
   "github-copilot": 9,
+  openrouter: 10,
 };
 
 /** Canonical stacking/legend order for providers (matches validated adjacent-slot order). */
@@ -58,6 +59,7 @@ export function providerLabel(p: string): string {
     groq: "Groq",
     deepseek: "DeepSeek",
     together: "Together",
+    openrouter: "OpenRouter",
   };
   return known[p.toLowerCase()] ?? p;
 }

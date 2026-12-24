@@ -178,11 +178,12 @@ function CodingAgents({ days }: { days: number }) {
   const q = useBreakdown("user", days, 50);
   const users = (q.data?.items ?? []).filter((u) => u.key !== "(unattributed)");
   const total = users.reduce((s, u) => s + u.cost_usd, 0);
+  const people = users.filter((u) => !isOther(u.key)).length;
   return (
     <Card>
       <CardHeader
         title="Coding agents"
-        description={q.data ? `${usd(total)} across ${users.filter((u) => !isOther(u.key)).length} engineers` : "Spend by engineer"}
+        description={q.data ? `${usd(total)} across ${people} engineer${people === 1 ? "" : "s"}` : "Spend by engineer"}
         actions={
           <Link href={`/explore?dim=user${days !== 30 ? `&days=${days}` : ""}`} className="flex items-center gap-1 text-xs text-muted hover:text-fg">
             Explore <ArrowRight className="size-3" aria-hidden />

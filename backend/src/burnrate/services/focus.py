@@ -1,8 +1,8 @@
 """Export usage as FOCUS 1.5 rows (https://focus.finops.org), the FinOps Foundation's open cost format.
 
 FOCUS lets AI spend sit next to cloud and SaaS bills in one tool. A FOCUS "Cost and Usage" file has one
-row per charge, so each group of calls becomes up to four rows: uncached input, cache reads, cache
-writes and output, each with its own quantity, unit price and cost.
+row per charge, so each group of calls becomes up to five rows: uncached input, cache reads, cache
+writes (one-hour writes apart, as they cost more) and output, each with its own quantity, unit price and cost.
 
 What the cost columns mean here:
 - Burnrate's figure is tokens x the provider's published price. That is what FOCUS calls ListCost (and
@@ -21,6 +21,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import re
 from collections.abc import Iterable, Iterator
 from datetime import date, datetime, time, timedelta
 
@@ -53,10 +54,12 @@ PROVIDER_NAMES = {
     "openai": "OpenAI", "anthropic": "Anthropic", "google": "Google", "mistral": "Mistral AI", "cohere": "Cohere",
     "deepseek": "DeepSeek", "groq": "Groq", "bedrock": "Amazon Web Services", "azure_openai": "Microsoft",
     "cursor": "Cursor", "github-copilot": "GitHub", "chatgpt": "OpenAI", "gemini-code-assist": "Google",
+    "openrouter": "OpenRouter",
 }
 SERVICE_NAMES = {
     "google": "Gemini API", "bedrock": "Amazon Bedrock", "azure_openai": "Azure OpenAI", "cursor": "Cursor",
     "github-copilot": "GitHub Copilot", "chatgpt": "ChatGPT", "gemini-code-assist": "Gemini Code Assist",
+    "openrouter": "OpenRouter",
 }
 
 # Meter -> (token column, cost column, rate column, TokenDirection, TokenCacheAction).
@@ -66,6 +69,21 @@ METERS = {
     "Cache Write Tokens": ("cache_write_tokens", "cache_write_cost_usd", "cache_write_per_mtok", "Input", "Write"),
     "Output Tokens": ("output_tokens", "output_cost_usd", "output_per_mtok", "Output", None),
 }
+
+
+def _charges(g, price: PriceEntry) -> Iterator[tuple[str, int, float, float, str, str | None]]:
+    """(meter, tokens, cost, price per 1M, direction, cache action) for each kind of token in a group."""
+    for meter, (tokens_col, cost_col, rate_col, direction, cache_action) in METERS.items():
+        tokens, cost = int(getattr(g, tokens_col)), float(getattr(g, cost_col))
+        rate = getattr(price, rate_col)
+        rate = price.input_per_mtok if rate is None else rate  # no separate rate: billed as input
+        if tokens_col == "cache_write_tokens" and (long := int(g.long_writes)):
+            short_cost = (tokens - long) * rate / MTOK
+            long_cost = cost - short_cost
+            yield f"{meter} (1 Hour)", long, long_cost, round(long_cost / long * MTOK, 6), direction, cache_action
+            tokens, cost = tokens - long, short_cost
+        if tokens:
+            yield meter, tokens, cost, rate, direction, cache_action
 
 
 def _utc(day: date) -> str:
@@ -90,6 +108,7 @@ def rows(session: Session, w: Window, include: Iterable[str] = (), estimate_as_b
     sums = [func.sum(cast(getattr(UsageEvent, tokens), BigInteger)).label(tokens)
             for tokens, *_ in METERS.values()]
     sums += [func.sum(getattr(EventCost, cost)).label(cost) for _, cost, *_ in METERS.values()]
+    sums.append(func.sum(cast(UsageEvent.cache_write_1h_tokens, BigInteger)).label("long_writes"))
     stmt = _in(_base(*keys, *sums, func.count(UsageEvent.id).label("requests"),
                      func.sum(EventCost.total_cost_usd).label("total")), w)
     groups = [UsageEvent.day, UsageEvent.provider, UsageEvent.model, EventCost.method, EventCost.price_entry_id,
@@ -105,13 +124,8 @@ def rows(session: Session, w: Window, include: Iterable[str] = (), estimate_as_b
             yield _with_cost(row, float(g.total), estimate_as_billed) | {"x_RequestCount": g.requests}
             continue
         first = True
-        for meter, (tokens_col, cost_col, rate_col, direction, cache_action) in METERS.items():
-            tokens = int(getattr(g, tokens_col))
-            if not tokens:
-                continue
-            rate = getattr(price, rate_col)
-            rate = price.input_per_mtok if rate is None else rate  # no separate rate: billed as input
-            sku = f"{g.provider}/{g.model}/{meter.lower().replace(' ', '-')}"
+        for meter, tokens, cost, rate, direction, cache_action in _charges(g, price):
+            sku = f"{g.provider}/{g.model}/{re.sub(r'[^a-z0-9]+', '-', meter.lower()).strip('-')}"
             details = {"ModelDeveloper": shared["ServiceProviderName"], "ModelId": g.model, "TokenDirection": direction}
             if cache_action:
                 details["TokenCacheAction"] = cache_action
@@ -127,7 +141,7 @@ def rows(session: Session, w: Window, include: Iterable[str] = (), estimate_as_b
                 "x_RequestCount": g.requests if first else 0,
             }
             first = False
-            yield _with_cost(row, float(getattr(g, cost_col)), estimate_as_billed)
+            yield _with_cost(row, cost, estimate_as_billed)
 
 
 def _shared_columns(day: date, provider: str, tags: dict, method: str) -> dict:

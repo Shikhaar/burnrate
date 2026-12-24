@@ -1,9 +1,13 @@
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import Depends, FastAPI, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from sqlalchemy import text
+from starlette.exceptions import HTTPException
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from burnrate import __version__
 from burnrate.api import admin, dashboard, ingest
@@ -17,6 +21,22 @@ from burnrate.ratelimit import RateLimitMiddleware
 from burnrate.security import require_dashboard_token
 from burnrate.services import app_settings, secrets
 from burnrate.services.scheduler import alert_timer
+
+DASHBOARD = Path(__file__).parent / "dashboard"
+
+
+class Dashboard(StaticFiles):
+    """The built dashboard, when the package has one. Pages are plain files: /explore is explore.html."""
+
+    async def get_response(self, path: str, scope):
+        if path in ("", "."):
+            path = "index.html"
+        try:
+            return await super().get_response(path, scope)
+        except HTTPException as e:
+            if e.status_code != 404 or Path(path).suffix:
+                raise
+            return await super().get_response(f"{path}.html", scope)
 
 
 @asynccontextmanager
@@ -60,6 +80,9 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
         expose_headers=[REQUEST_ID_HEADER, "Retry-After", "X-RateLimit-Limit", "X-RateLimit-Remaining"],
     )
+    if settings.local_view:
+        # No login protects this view, so refuse a website whose own name was pointed at this computer.
+        app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
     app.add_middleware(RequestContextMiddleware)
     app.include_router(ingest.router)
     app.include_router(auth_api.router)
@@ -77,6 +100,8 @@ def create_app() -> FastAPI:
             conn.execute(text("SELECT 1"))
         return {"status": "ok", "version": __version__}
 
+    if (DASHBOARD / "index.html").is_file():
+        app.mount("/", Dashboard(directory=DASHBOARD), name="dashboard")  # last, so it can't hide an API route
     return app
 
 

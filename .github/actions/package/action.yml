@@ -1,0 +1,24 @@
+name: Build the Python package with its dashboard
+description: Builds dist/burnrate-<version>-py3-none-any.whl, then installs it and runs `burnrate demo` and `burnrate local`
+runs:
+  using: composite
+  steps:
+    - uses: pnpm/action-setup@v6
+      with:
+        package_json_file: web/package.json
+    - uses: actions/setup-node@v7
+      with:
+        node-version: 24
+        cache: pnpm
+        cache-dependency-path: web/pnpm-lock.yaml
+    - uses: actions/setup-python@v7
+      with:
+        python-version: "3.12"
+    - shell: bash
+      run: cd web && pnpm install --frozen-lockfile
+    - shell: bash
+      run: make dashboard
+    - shell: bash
+      run: pip wheel -q --no-deps -w dist ./backend
+    - shell: bash
+      run: .github/actions/package/check.sh dist/burnrate-*.whl

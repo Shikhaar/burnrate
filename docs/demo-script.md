@@ -23,13 +23,16 @@ vendor sends a separate bill, and none of them can tell you which *feature* or *
 - "Burnrate caught that spike on its own: a retry loop in the support agent's ticket triage, about triple its baseline."
 - Point out *Same incident: model…, project…*. The project, feature and model spikes are grouped as one incident, so you get one alert instead of three.
 - Forecast: trend × weekday seasonality with a 90% band, shown against the company budget.
+- **Announced price changes:** Gemini 2.5 Pro doubles on 1 January 2027. The table shows what that adds to this company's bill.
 - Open **Traces** (7 days): the support agent's costliest runs read `ticket-triage ×5 → sentiment-tagging → reply-drafting`. Open one: four repeated triage steps are most of its cost, and its `resolved` score is 0. "Cost per run went up and quality went down: that's the loop." Point at **Cost per success**: failed runs are paid for too, so a success costs more than the average run.
 
 **1:20 · Insights (25s)**
 - "It doesn't just report, it tells you what to fix, ranked by dollars." Two examples: cache the 13k-token RAG prompts, and move sentiment tagging off Opus.
+- **Did it work?** "Caching went live on ticket triage 24 days ago. Cost per successful call fell from about 7.7 to 5.4 cents, and the scores held, so the saving is confirmed, with a range."
 
 **1:45 · Reconciliation (25s)**
 - "Token math isn't the bill." The connectors pull real charges from OpenAI, Anthropic and Google. Google runs +4.7% over the estimate, so it's flagged. *Where the gap is* explains it: the tokens match to within cents, and the rest is Google Search grounding, billed per search, which no token count can see.
+- **Billing check:** "Haiku was billed at three times its list price for four days, which is exactly what Sonnet costs. Burnrate writes the report and the message to send." Say that this bill is made up.
 
 **2:10 · Live ingestion (30s)**
 ```bash

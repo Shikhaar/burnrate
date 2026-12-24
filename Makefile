@@ -1,4 +1,4 @@
-.PHONY: install seed api web dev test lint
+.PHONY: install seed api web dev dashboard demo local test lint
 
 PY := backend/.venv/bin
 
@@ -17,6 +17,17 @@ web:
 
 dev:
 	$(MAKE) -j2 api web
+
+# The dashboard as plain files inside the Python package, so one process serves everything.
+dashboard:
+	cd web && BURNRATE_STATIC=1 NEXT_PUBLIC_API_URL=/ pnpm build
+	rm -rf backend/src/burnrate/dashboard && cp -R web/out backend/src/burnrate/dashboard
+
+demo: dashboard
+	$(PY)/burnrate demo
+
+local: dashboard  # your own Claude Code and Codex usage
+	$(PY)/burnrate local
 
 test:
 	cd backend && .venv/bin/pytest -q

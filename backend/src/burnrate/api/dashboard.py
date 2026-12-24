@@ -1,3 +1,4 @@
+from datetime import date, timedelta
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
@@ -7,7 +8,7 @@ from sqlalchemy.orm import Session
 from burnrate.auth import Principal, require_dashboard_access, require_unscoped
 from burnrate.db import get_session
 from burnrate.models import Budget, PriceEntry
-from burnrate.schemas import BudgetIn, Dimension
+from burnrate.schemas import BudgetIn, Dimension, SavingsActionIn
 from burnrate.services import (
     alerts,
     analytics,
@@ -15,8 +16,10 @@ from burnrate.services import (
     budgets,
     focus,
     forecast,
-    insights,
+    overcharges,
+    price_changes,
     reconciliation,
+    savings,
     traces,
 )
 from burnrate.services.audit import actor_info, get_client_ip, record_audit
@@ -115,14 +118,83 @@ def get_forecast(session: SessionDep) -> dict:
     return forecast.forecast_month(session)
 
 
+@router.get("/price-changes")
+def get_price_changes(session: SessionDep) -> dict:
+    return price_changes.upcoming(session)
+
+
 @router.get("/reconciliation", dependencies=[Depends(require_unscoped)])  # provider bills span every team
 def get_reconciliation(session: SessionDep, days: Days = 30) -> dict:
     return reconciliation.reconcile(session, days)
 
 
+@router.get("/reconciliation/findings", dependencies=[Depends(require_unscoped)])
+def get_overcharges(session: SessionDep, days: Days = 30, provider: str | None = None) -> dict:
+    report = overcharges.find(session, days, provider)
+    return {**report, "findings": [{**f, "explanation": overcharges.explain(f)} for f in report["findings"]]}
+
+
+@router.get("/reconciliation/report", dependencies=[Depends(require_unscoped)])
+def export_overcharges(
+    session: SessionDep, days: Days = 30, provider: str | None = None,
+    format: Annotated[Literal["md", "csv"], Query()] = "md",
+) -> Response:
+    """The billing check as a document to read and send, or its daily figures as a CSV to attach."""
+    report = overcharges.find(session, days, provider)
+    body, kind = ((overcharges.to_csv(report), "text/csv") if format == "csv"
+                  else (overcharges.to_markdown(report), "text/markdown"))
+    name = f"burnrate-billing-check-{report['period']['start']}-to-{report['period']['end']}.{format}"
+    return Response(body, media_type=f"{kind}; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
 @router.get("/insights")
-def get_insights(session: SessionDep) -> dict:
-    return {"items": insights.generate(session)}
+def get_insights(session: SessionDep, who: WhoDep) -> dict:
+    return {"items": savings.open_tips(session, who.teams)}
+
+
+@router.get("/savings")
+def get_savings(session: SessionDep, who: WhoDep) -> dict:
+    return savings.report(session, who.teams)
+
+
+@router.post("/savings", status_code=status.HTTP_201_CREATED)
+def mark_saving_done(body: SavingsActionIn, request: Request, session: SessionDep, who: WhoDep) -> dict:
+    """Record that a savings tip was acted on, so its effect can be measured."""
+    applied_on: date = body.applied_on or analytics.today()
+    if not timedelta(0) <= analytics.today() - applied_on <= timedelta(days=savings.COMPARE_DAYS):
+        raise HTTPException(422, f"applied_on must be within the last {savings.COMPARE_DAYS} days")
+    act_type, act_email, act_id = actor_info(who)
+    try:
+        action = savings.mark_done(session, body.insight_id, applied_on, who.teams, act_email)
+    except savings.NotListed:
+        raise HTTPException(404, "That tip isn't on the current list") from None
+    except savings.AlreadyDone:
+        raise HTTPException(409, "That tip is already marked as done") from None
+    session.flush()
+    record_audit(
+        session, action="savings.done", actor_type=act_type, actor_email=act_email, actor_id=act_id,
+        target_type="savings_action", target_id=str(action.id),
+        details={"title": action.title, "applied_on": applied_on.isoformat()}, ip_address=get_client_ip(request),
+    )
+    session.commit()
+    return savings.measure(session, action, savings.visible(session, who.teams))
+
+
+@router.delete("/savings/{action_id}", status_code=status.HTTP_204_NO_CONTENT)
+def undo_saving(action_id: int, request: Request, session: SessionDep, who: WhoDep) -> Response:
+    action = next((a for a in savings.visible(session, who.teams) if a.id == action_id), None)
+    if action is None:
+        raise HTTPException(404, "Not found")
+    act_type, act_email, act_id = actor_info(who)
+    record_audit(
+        session, action="savings.undo", actor_type=act_type, actor_email=act_email, actor_id=act_id,
+        target_type="savings_action", target_id=str(action_id), details={"title": action.title},
+        ip_address=get_client_ip(request),
+    )
+    session.delete(action)
+    session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 def _visible(who: Principal, scope_dimension: str | None, scope_value: str | None) -> bool:

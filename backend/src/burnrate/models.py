@@ -126,10 +126,12 @@ class UsageEvent(Base):
     #   input_tokens        uncached prompt tokens
     #   cached_input_tokens prompt tokens served from cache (cache reads)
     #   cache_write_tokens  prompt tokens written to cache
+    #   cache_write_1h_tokens  the part of cache_write_tokens kept for an hour, which costs more
     #   output_tokens       completion tokens, INCLUDING reasoning tokens
     input_tokens: Mapped[int] = mapped_column(Integer, default=0)
     cached_input_tokens: Mapped[int] = mapped_column(Integer, default=0)
     cache_write_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    cache_write_1h_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     output_tokens: Mapped[int] = mapped_column(Integer, default=0)
     reasoning_tokens: Mapped[int] = mapped_column(Integer, default=0)
 
@@ -245,7 +247,7 @@ class Alert(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     dedupe_key: Mapped[str] = mapped_column(String(200), unique=True)
-    kind: Mapped[str] = mapped_column(String(30))  # budget | anomaly | runaway
+    kind: Mapped[str] = mapped_column(String(30))  # budget | anomaly | runaway | price_rise
     severity: Mapped[str] = mapped_column(String(10))
     title: Mapped[str] = mapped_column(String(300))
     detail: Mapped[str] = mapped_column(String(1000))
@@ -257,6 +259,25 @@ class Alert(Base):
     jira_issue_key: Mapped[str | None] = mapped_column(String(50))
     jira_attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     jira_error: Mapped[str | None] = mapped_column(String(500))
+
+
+class SavingsAction(Base):
+    """A savings tip someone acted on, so the cost before and after can be compared."""
+
+    __tablename__ = "savings_actions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    insight_id: Mapped[str] = mapped_column(String(500), index=True)
+    kind: Mapped[str] = mapped_column(String(30))
+    title: Mapped[str] = mapped_column(String(500))
+    project: Mapped[str] = mapped_column(String(100))
+    feature: Mapped[str | None] = mapped_column(String(100))
+    # The teams whose usage the tip was worked out from. None = all of them.
+    teams: Mapped[list | None] = mapped_column(JSON(none_as_null=True))
+    estimated_monthly_savings_usd: Mapped[float] = mapped_column(Float)
+    applied_on: Mapped[date] = mapped_column(Date)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created_by: Mapped[str | None] = mapped_column(String(254))
 
 
 class AppSetting(Base):

@@ -1,7 +1,7 @@
 "use client";
 
 import clsx from "clsx";
-import { Activity, BellRing, Plus, Repeat2, Trash2, Wallet, X } from "lucide-react";
+import { Activity, BellRing, CalendarClock, Plus, Repeat2, Trash2, Wallet, X } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { BudgetStatusBadge, budgetColor, SeverityBadge } from "@/components/severity";
 import { Button, Card, CardBody, CardHeader, DataState, EmptyState, PageHeader, Skeleton, TableSkeleton } from "@/components/ui";
@@ -9,7 +9,7 @@ import { ApiError, createBudget, deleteBudget, DIMENSIONS, evaluateAlerts, useAl
 import { usePermissions } from "@/lib/auth";
 import { monthLabel, share, timestamp, usd, usdCompact } from "@/lib/format";
 
-const META_KEY: Partial<Record<Dimension, keyof Meta>> = {
+const META_KEY: Partial<Record<Dimension, Exclude<keyof Meta, "demo" | "local">>> = {
   provider: "providers",
   model: "models",
   project: "projects",
@@ -127,7 +127,7 @@ function AlertHistory({ onEvaluated, canEdit }: { onEvaluated: () => void; canEd
     <Card className="mt-6">
       <CardHeader
         title="Alert history"
-        description="Budgets, spend spikes and runaway agent runs from the last 30 days"
+        description="Budgets, spend spikes, runaway agent runs and price rises from the last 30 days"
         actions={
           <>
             {msg ? <span className="text-xs text-muted">{msg}</span> : null}
@@ -144,7 +144,7 @@ function AlertHistory({ onEvaluated, canEdit }: { onEvaluated: () => void; canEd
           query={q}
           loading={<TableSkeleton rows={4} cols={4} />}
           isEmpty={(d) => d.items.length === 0}
-          empty={<EmptyState icon={<BellRing className="size-5" aria-hidden />} title="No alerts fired" description="Alerts fire when a budget crosses its threshold, spend spikes, or an agent run costs far more than usual while it is still going." />}
+          empty={<EmptyState icon={<BellRing className="size-5" aria-hidden />} title="No alerts fired" description="Alerts fire when a budget crosses its threshold, spend spikes, an agent run costs far more than usual while it is still going, or an announced price rise will raise your bill." />}
         >
           {(d) => (
             <ul className="divide-y divide-border">
@@ -155,6 +155,8 @@ function AlertHistory({ onEvaluated, canEdit }: { onEvaluated: () => void; canEd
                       <Wallet className="size-3.5" aria-hidden />
                     ) : a.kind === "runaway" ? (
                       <Repeat2 className="size-3.5" aria-hidden />
+                    ) : a.kind === "price_rise" ? (
+                      <CalendarClock className="size-3.5" aria-hidden />
                     ) : (
                       <Activity className="size-3.5" aria-hidden />
                     )}

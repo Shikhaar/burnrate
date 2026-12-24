@@ -9,7 +9,7 @@ from burnrate.pricing import PriceBook, compute_cost
 
 def ev(**kw):
     base = dict(provider="openai", model="gpt-4o", day=date(2026, 6, 1), input_tokens=0, cached_input_tokens=0,
-                cache_write_tokens=0, output_tokens=0, provider_reported_cost_usd=None)
+                cache_write_tokens=0, cache_write_1h_tokens=0, output_tokens=0, provider_reported_cost_usd=None)
     return SimpleNamespace(**{**base, **kw})
 
 
@@ -28,6 +28,21 @@ def test_cost_splits_input_cached_and_output():
     assert c.output_cost_usd == pytest.approx(5.0)
     assert c.total_cost_usd == pytest.approx(8.75)
     assert c.method == "priced"
+
+
+def test_hour_long_cache_writes_cost_twice_the_input_price_at_anthropic():
+    claude = dict(provider="anthropic", model="claude-opus-5-6", input_per_mtok=4.0, output_per_mtok=20.0,
+                  cached_input_per_mtok=0.2, cache_write_per_mtok=5.0, effective_from=date(2025, 1, 1))
+    call = dict(provider="anthropic", model="claude-opus-5-6", cache_write_tokens=1_000_000)
+    assert compute_cost(ev(**call), book(claude)).cache_write_cost_usd == pytest.approx(5.0)
+    c = compute_cost(ev(**call, cache_write_1h_tokens=750_000), book(claude))
+    assert c.cache_write_cost_usd == c.total_cost_usd == pytest.approx(0.25 * 5 + 0.75 * 8)
+    # The same rule when tokens are priced in bulk, which is how forecasts and savings do it.
+    price = book(claude).resolve("anthropic", "claude-opus-5-6", date(2026, 1, 1))
+    assert price.cost(0, 0, 1_000_000, 0, 750_000) == pytest.approx(c.total_cost_usd)
+    # Nobody else publishes such a rule, so their writes keep the one listed rate.
+    other = ev(cache_write_tokens=1_000_000, cache_write_1h_tokens=1_000_000)
+    assert compute_cost(other, book({**GPT4O, "cache_write_per_mtok": 3.0})).total_cost_usd == pytest.approx(3.0)
 
 
 def test_dated_snapshot_resolves_by_longest_prefix():

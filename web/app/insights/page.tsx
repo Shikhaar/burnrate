@@ -2,8 +2,11 @@
 
 import { ArrowDownWideNarrow, DatabaseZap, Lightbulb, PiggyBank, Sparkles, TriangleAlert } from "lucide-react";
 import type { ReactNode } from "react";
+import { mutate } from "swr";
 import { Badge, Card, DataState, EmptyState, PageHeader, ShareBar, Skeleton } from "@/components/ui";
-import { useInsights, type Insight, type RoutingEvidence } from "@/lib/api";
+import { MarkDone, SavingsResults } from "@/components/savings";
+import { paths, useInsights, type Insight, type RoutingEvidence } from "@/lib/api";
+import { usePermissions } from "@/lib/auth";
 import { num, share, titleCase, usd, usdCompact } from "@/lib/format";
 
 const KIND: Record<string, { label: string; icon: ReactNode }> = {
@@ -45,6 +48,7 @@ function Evidence({ evidence: e }: { evidence: RoutingEvidence }) {
 
 export default function InsightsPage() {
   const q = useInsights();
+  const { canEdit } = usePermissions();
   const items = [...(q.data?.items ?? [])].sort((a, b) => b.estimated_monthly_savings_usd - a.estimated_monthly_savings_usd);
   const total = items.reduce((s, i) => s + (i.estimated_monthly_savings_usd || 0), 0);
   const max = items[0]?.estimated_monthly_savings_usd || 1;
@@ -84,6 +88,8 @@ export default function InsightsPage() {
           ) : null}
         </div>
       </Card>
+
+      <SavingsResults canEdit={canEdit} onUndone={() => void q.mutate()} />
 
       <DataState
         query={q}
@@ -134,6 +140,17 @@ export default function InsightsPage() {
                         <ShareBar value={it.estimated_monthly_savings_usd / max} color="var(--ok)" />
                       </div>
                     </div>
+                    {canEdit ? (
+                      <div className="mt-4 border-t border-border pt-3">
+                        <MarkDone
+                          insightId={String(it.id)}
+                          onDone={() => {
+                            void q.mutate();
+                            void mutate(paths.savings());
+                          }}
+                        />
+                      </div>
+                    ) : null}
                   </Card>
                 </li>
               );

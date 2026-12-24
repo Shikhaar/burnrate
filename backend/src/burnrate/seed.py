@@ -2,7 +2,9 @@
 
 Includes realistic patterns the product should surface: weekday seasonality, steady growth, an
 agent retry loop (recent spike), heavy uncached prompts, a frontier model on trivial traffic, and a
-provider bill that drifts from the estimate.
+provider bill that drifts from the estimate. Two more stories have a known answer: prompt caching was
+switched on for ticket triage a few weeks ago (did it save money?), and one model was billed at another
+model's rate for a few days (does the billing check find it?).
 
 The support agent's and RAG search's calls are grouped into traces (one ticket, one question), with
 quality scores, so the Traces page has real runs to show: including the retry loop, which shows up as
@@ -20,8 +22,8 @@ from types import SimpleNamespace
 from sqlalchemy import delete, func, insert, select, text
 from sqlalchemy.orm import Session
 
-from burnrate.models import BilledCost, Budget, EventCost, TraceScore, UsageEvent
-from burnrate.pricing import PriceBook, compute_cost
+from burnrate.models import BilledCost, Budget, EventCost, SavingsAction, TraceScore, UsageEvent
+from burnrate.pricing import MTOK, PriceBook, compute_cost
 
 
 @dataclass
@@ -83,6 +85,13 @@ CUSTOMER_FACING = {"support-agent", "rag-search", "data-extraction"}
 BILLING_DRIFT = {"openai": 1.011, "anthropic": 1.004, "google": 1.047}
 # Google's gap in the demo is searches, which are billed per query and invisible in token counts.
 NOT_FOR_TOKENS = {"google": "Vertex AI: Grounding with Google Search"}
+
+# Days (ago) on which claude-haiku-4-5 was billed at claude-sonnet-4-5's price, three times its own.
+WRONG_RATE_DAYS = range(9, 13)
+WRONG_RATE_MODEL, WRONG_RATE = "claude-haiku-4-5", 3.0
+# Ticket triage ran without prompt caching until this many days ago.
+CACHING_SINCE = 24
+CACHING_FEATURE = "ticket-triage"
 
 DEMO_BUDGETS = [
     ("Company AI spend", None, None, 3_400.0, 0.8),
@@ -172,15 +181,36 @@ def _build_traces(events: list[dict], seed: int, now: datetime) -> list[dict]:
     return scores
 
 
+def _caching_action(events: list[dict], book: PriceBook, end: date) -> SavingsAction:
+    """The tip as Burnrate would have worded and estimated it on the day caching was switched on."""
+    from burnrate.services.insights import ASSUMED_CACHEABLE_SHARE
+
+    applied = end - timedelta(days=CACHING_SINCE)
+    before = [e for e in events if e["feature"] == CACHING_FEATURE and e["status"] == "success"
+              and applied - timedelta(days=30) <= e["day"] < applied]
+    w = next(w for w in WORKLOADS if w.feature == CACHING_FEATURE)
+    price = book.resolve(w.provider, w.model, applied)
+    saved = sum(e["input_tokens"] for e in before) * ASSUMED_CACHEABLE_SHARE * (price.input_per_mtok
+                                                                                - price.cached_rate) / MTOK
+    scope = f"{w.project}/{w.feature}"
+    return SavingsAction(
+        insight_id=f"cache:{w.provider}:{w.model}:{scope}", kind="prompt_caching", project=w.project,
+        feature=w.feature, title=f"Enable prompt caching for {scope}", applied_on=applied,
+        estimated_monthly_savings_usd=round(saved, 2), created_by="demo")
+
+
 def _demo_bills(billed: dict, rng: random.Random, now: datetime) -> list[dict]:
     """Itemized the way the providers' own billing APIs report it."""
+    wrong_rate = {now.date() - timedelta(days=n) for n in WRONG_RATE_DAYS}
     rows = []
     for (provider, day), lines in billed.items():
         drift, noise = BILLING_DRIFT.get(provider, 1.0), rng.uniform(0.995, 1.005)
         extra = NOT_FOR_TOKENS.get(provider)
         row = {"provider": provider, "day": day, "source": "demo", "synced_at": now}
         rows += [{**row, "line_item": f"{model}: {token_type}" + (f" [{key_id}]" if key_id else ""),
-                  "amount_usd": round(cost * noise * (1.0 if extra else drift), 6), "model": model,
+                  "amount_usd": round(cost * noise * (1.0 if extra else drift)
+                                      * (WRONG_RATE if model == WRONG_RATE_MODEL and day in wrong_rate else 1.0), 6),
+                  "model": model,
                   "token_type": token_type, "api_key_id": key_id}
                  for (model, token_type, key_id), cost in lines.items()]
         if extra:
@@ -192,7 +222,7 @@ def _demo_bills(billed: dict, rng: random.Random, now: datetime) -> list[dict]:
 def generate(session: Session, days: int = 90, seed: int = 7, reset: bool = True, scale: float = 4.0) -> dict:
     rng = random.Random(seed)
     if reset:
-        for model in (EventCost, UsageEvent, BilledCost, Budget, TraceScore):
+        for model in (EventCost, UsageEvent, BilledCost, Budget, TraceScore, SavingsAction):
             session.execute(delete(model))
         session.commit()
 
@@ -202,11 +232,13 @@ def generate(session: Session, days: int = 90, seed: int = 7, reset: bool = True
     end = now.date()
     events, costs = [], []
     billed: dict[tuple[str, date], dict[tuple[str, str, str | None], float]] = {}
+    show_caching = reset and days >= CACHING_SINCE + 14  # needs enough history on both sides to compare
 
     for days_ago in range(days - 1, -1, -1):
         day = end - timedelta(days=days_ago)
         for w in WORKLOADS:
             base = w.daily_requests * scale
+            uncached = show_caching and w.feature == CACHING_FEATURE and days_ago > CACHING_SINCE
             n = max(0, int(rng.gauss(base, base * 0.12) * _multiplier(w, day, days_ago)))
             for _ in range(n):
                 ts = datetime.combine(day, time(), UTC) + timedelta(seconds=rng.randint(0, 86_399))
@@ -214,6 +246,8 @@ def generate(session: Session, days: int = 90, seed: int = 7, reset: bool = True
                     continue
                 prompt = max(50, int(rng.lognormvariate(0, 0.45) * w.avg_input))
                 cached = int(prompt * w.cache_ratio * rng.uniform(0.7, 1.0))
+                if uncached:
+                    cached = 0
                 output = max(0, int(rng.lognormvariate(0, 0.5) * w.avg_output)) if w.avg_output else 0
                 failed = rng.random() < w.error_rate
                 if failed:
@@ -237,6 +271,7 @@ def generate(session: Session, days: int = 90, seed: int = 7, reset: bool = True
                     "input_tokens": prompt - cached,
                     "cached_input_tokens": cached,
                     "cache_write_tokens": int(cached * 0.08) if w.provider == "anthropic" and cached else 0,
+                    "cache_write_1h_tokens": 0,
                     "output_tokens": output,
                     "reasoning_tokens": int(output * w.reasoning_share),
                     "latency_ms": int(rng.lognormvariate(0, 0.35) * w.latency_ms),
@@ -282,5 +317,7 @@ def generate(session: Session, days: int = 90, seed: int = 7, reset: bool = True
             Budget(name=n, scope_dimension=dim, scope_value=val, monthly_limit_usd=lim, alert_threshold=t)
             for n, dim, val, lim, t in DEMO_BUDGETS
         )
+    if show_caching:
+        session.add(_caching_action(events, book, end))
     session.commit()
     return {"events": len(events), "estimated_cost_usd": round(sum(c["total_cost_usd"] for c in costs), 2)}
