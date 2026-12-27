@@ -17,7 +17,7 @@
     "test": "tsc && node --test test/*.test.mjs"
   },
   "devDependencies": {
-    "typescript": "^7.0.2",
+    "typescript": "^7.1.2",
     "@types/node": "^18.19.0"
   }
 }
